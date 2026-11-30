@@ -24,6 +24,11 @@ a newer release over the existing installation. Releases before 4.0.0 were
 named `excel-formula-remover` and install under a different name (on Windows,
 in a different folder); installing `xlclean` does not remove them.
 
+On Windows, a shell started by a packaged desktop app, including most agent
+apps, often cannot install to the default folder: the installer refuses the
+redirected `%LOCALAPPDATA%`. Use the guide's `-BinDirectory` alternative for
+that case rather than retrying the default.
+
 Verify `xlclean --version` first through the executable's full path, then by
 command name. File visibility and `PATH` lookup are separate facts. On
 Windows, a shell started by a packaged desktop app can see files no other
