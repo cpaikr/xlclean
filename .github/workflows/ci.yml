@@ -74,7 +74,7 @@ jobs:
           if-no-files-found: error
 
   portable:
-    name: Portable core and CLI
+    name: Portable core, CLI, and update
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -93,16 +93,19 @@ jobs:
         run: |
           dotnet restore tests/XlClean.Core.Tests/XlClean.Core.Tests.csproj --locked-mode
           dotnet restore tests/XlClean.Cli.Tests/XlClean.Cli.Tests.csproj --locked-mode
+          dotnet restore tests/XlClean.Update.Tests/XlClean.Update.Tests.csproj --locked-mode
 
       - name: Build portable projects
         run: |
           dotnet build tests/XlClean.Core.Tests/XlClean.Core.Tests.csproj --configuration Release --no-restore -p:ContinuousIntegrationBuild=true
           dotnet build tests/XlClean.Cli.Tests/XlClean.Cli.Tests.csproj --configuration Release --no-restore -p:ContinuousIntegrationBuild=true
+          dotnet build tests/XlClean.Update.Tests/XlClean.Update.Tests.csproj --configuration Release --no-restore -p:ContinuousIntegrationBuild=true
 
       - name: Test portable projects
         run: |
           dotnet test tests/XlClean.Core.Tests/XlClean.Core.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory artifacts/test-results/portable
           dotnet test tests/XlClean.Cli.Tests/XlClean.Cli.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory artifacts/test-results/portable
+          dotnet test tests/XlClean.Update.Tests/XlClean.Update.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory artifacts/test-results/portable
 
       - name: Upload portable test results
         if: always()
