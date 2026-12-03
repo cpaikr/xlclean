@@ -29,6 +29,9 @@
           "DocumentFormat.OpenXml": "[3.5.1, )",
           "System.IO.Packaging": "[10.0.10, )"
         }
+      },
+      "xlclean.update": {
+        "type": "Project"
       }
     }
   }

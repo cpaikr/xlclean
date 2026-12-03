@@ -87,6 +87,16 @@ GUI 릴리스에는 .NET 런타임이 포함되어 있습니다. GUI는 CLI와 �
 줍니다. 처리 중 취소하거나 창을 닫으면 현재 파일을 안전하게 정리한 뒤
 종료합니다.
 
+**업데이트.** 4.2.0부터 GUI는 시작할 때 백그라운드에서 최신 릴리스를 한 번
+확인합니다. 이 설치를 바꿀 수 있는 새 버전이 있으면 실행 버튼 옆에 **새 버전
+… 업데이트** 링크가 나타납니다. 누르고 확인하면 새 압축 파일을 내려받아 릴리스
+매니페스트와 `SHA256SUMS.txt`로 검증하고, `XlClean.exe`와 라이선스 파일을
+바꾼 뒤 다시 시작합니다. 교체에 실패하면 이전 파일로 되돌립니다. 릴리스에서
+받은 그대로의 `XlClean.exe`만 업데이트하며, 압축을 푼 폴더에 쓰기 권한이
+있어야 합니다. 확인과 업데이트 때만 `github.com`에 접속하고, 환경 변수
+`XLCLEAN_NO_UPDATE_CHECK=1`이면 시작할 때 확인하지 않습니다. 4.1.0 이하에는 이
+기능이 없으므로 새 릴리스를 한 번 직접 받으세요.
+
 ## CLI
 
 `xlclean`은 런타임 설치가 필요 없는 단일 실행 파일입니다. 사람과 AI 에이전트가
@@ -172,8 +182,26 @@ xlclean --help
 .\verify-windows-install.ps1 -ExpectedVersion $version
 ```
 
-**업그레이드.** 자동 업데이트나 업데이트 확인 기능은 없습니다. 새 릴리스의
-파일로 위 설치 절차를 다시 실행하면 기존 실행 파일을 교체합니다.
+**업그레이드.** 4.2.0부터 다음 명령이 최신 안정 릴리스로 이 실행 파일을
+바꿉니다. `--check`는 아무것도 바꾸지 않고 새 버전이 있는지만 알려 줍니다.
+
+```powershell
+xlclean upgrade --check
+xlclean upgrade
+```
+
+릴리스에서 그대로 설치한 실행 파일만 업그레이드합니다. 실행 파일의 SHA-256이
+그 릴리스의 매니페스트(`xlclean-release.json`)와 같아야 합니다. 새 압축 파일이
+새 릴리스의 매니페스트와 `SHA256SUMS.txt`에 일치하고, 새 실행 파일이 새 버전을
+보고해야 교체합니다. 교체에 실패하면 이전 실행 파일로 되돌리고, 되돌리지 못하면
+남은 이름 바꾸기를 `error.help`에 알려 줍니다. 이 명령만 `github.com`에
+접속하며, 다른 명령은 네트워크를 쓰지 않습니다. 설치 스크립트처럼 쓰기가
+리디렉션되는 셸에서는 거부합니다. Windows에서는 교체된 이전 실행 파일이
+`.xlclean-old-*`로 남았다가 다음 업그레이드 때 지워집니다. 동시 업그레이드를
+막는 잠금 파일 `.xlclean-upgrade.lock`은 설치 폴더에 그대로 남습니다.
+
+4.1.0 이하에는 이 명령이 없으므로 위 설치 절차로 한 번 새로 설치하세요. 새
+릴리스의 파일로 설치 절차를 다시 실행하는 방법도 계속 쓸 수 있습니다.
 
 ### 사용
 
@@ -199,9 +227,10 @@ xlclean values `
 
 | 옵션 | 명령 | 설명 |
 | --- | --- | --- |
-| `-o`, `--output <directory>` | 모두 | 필수 출력 폴더. 한 번만 지정합니다. |
+| `-o`, `--output <directory>` | `values`, `styles` | 필수 출력 폴더. 한 번만 지정합니다. |
 | `-r`, `--start-row <number>` | `values` | 변환을 시작할 행. 기본값 `1`, 범위 `1`~`1048576`. |
 | `-x`, `--exclude <pattern>` | `values` | 수식을 유지할 시트 이름 조각. 여러 번 지정할 수 있습니다. |
+| `--check` | `upgrade` | 새 버전 확인만 하고 아무것도 바꾸지 않습니다. |
 | `-h`, `--help` | 모두 | 도움말. 명령 이름 뒤에 쓰면 그 명령의 도움말입니다. |
 | `--version` | 모두 | `xlclean <version>`을 출력합니다. |
 | `--` | 모두 | 이후 인수를 옵션이 아닌 입력 경로로 처리합니다. |
@@ -251,7 +280,8 @@ xlclean values `
 실제 출력은 한 줄입니다. 위 예시는 읽기 쉽게 줄을 나눈 것입니다.
 
 - `ok`: 모든 파일이 성공해 종료 코드가 `0`일 때만 `true`입니다.
-- `command`: 실행한 명령(`values` 또는 `styles`). 올바른 명령이 없으면 `null`.
+- `command`: 실행한 명령(`values`, `styles`, `upgrade`). 올바른 명령이 없으면
+  `null`.
 - `files`: 요청 순서의 파일별 결과. `status`는 `converted` 또는 `failed`입니다.
   출력 파일 이름은 충돌을 피해 정해지므로 항상 `output`에서 읽으세요.
 - `changes`: 명령별 개수. 실패한 파일은 `null`입니다.
@@ -267,6 +297,13 @@ xlclean values `
 - `summary`: 전체, 성공, 실패 수와 취소 여부입니다.
 - `error`: 명령 자체가 실패했을 때만 값이 있습니다. `kind`는 `usage` 또는
   `unexpected`이며, 이때 `files`는 비어 있습니다.
+
+`upgrade`는 `files`와 `summary` 대신 `upgrade` 객체(`checkOnly`, `current`,
+`latest`, `updateAvailable`, `updated`, `executable`, `release`)를 쓰고,
+실패하면 `upgrade`가 `null`입니다. 오류 `kind`에는 `unsupported-installation`,
+`network`, `invalid-release`, `verification-failed`, `busy`, `upgrade-failed`,
+`recovery-required`, `canceled`가 더 있습니다. 자세한 내용은
+`xlclean upgrade --help`를 보세요.
 
 ### 종료 코드
 
@@ -363,12 +400,14 @@ pwsh -NoProfile -File ./scripts/test-artifact.ps1 artifacts/publish/1.0.0 1.0.0
 `ExcelFormulaRemover.exe`입니다.
 
 - `xlclean-gui-<version>-win-x64.zip`: Windows x64용 자체 포함, 단일 파일
-  GUI(`XlClean.exe`)
+  GUI(`XlClean.exe`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt`)
 - `xlclean-cli-<version>-win-x64.zip`: Windows x64용 자체 포함, 단일 파일
   CLI(`xlclean.exe`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt`)
 - `xlclean-cli-<version>-linux-x64.tar.gz`: Linux x64(glibc)용 자체 포함, 단일
   파일 CLI(`xlclean`, `LICENSE.md`, `THIRD-PARTY-NOTICES.txt`)
 - `SHA256SUMS.txt`: 세 압축 파일의 SHA-256 체크섬
+- `xlclean-release.json`: 4.2.0부터. 업그레이드가 읽는 릴리스 매니페스트로,
+  압축 파일마다 이름, SHA-256, 안에 든 실행 파일의 SHA-256을 담습니다.
 - `install.ps1`, `install.sh`, `verify-windows-install.ps1`: CLI 설치와 설치
   확인 스크립트
 
@@ -390,10 +429,12 @@ src/
   XlClean.Core/                   OpenXML·XLSB 변환 엔진과 결과 모델
   XlClean.Cli/                    비대화식 CLI 어댑터
   XlClean.App/                    Windows WinForms GUI
+  XlClean.Update/                 CLI와 GUI가 함께 쓰는 검증된 자체 업그레이드
 tests/
   XlClean.Core.Tests/             변환 안전성·충실도 테스트
   XlClean.Cli.Tests/              파싱·출력·종료 코드와 프로세스 계약 테스트
   XlClean.App.Tests/              GUI 지원 로직·수명 주기 테스트
+  XlClean.Update.Tests/           릴리스 검증·교체·복구 테스트
 skills/
   xlclean/                        AI 에이전트용 CLI 소비자 스킬
 scripts/
@@ -406,10 +447,12 @@ PLAN.md                           현재 프로젝트 상태와 제약
 plans/rewrite.md                  2026 재작성 설계 기록
 plans/agent-cli.md                에이전트용 CLI와 스킬 설계 기록
 plans/style-cleanup.md            xlclean 이름 변경과 스타일 정리 설계
+plans/self-upgrade.md             자체 업그레이드 설계
 ```
 
-`Core`와 `Cli`는 `net10.0`이며 Windows API에 의존하지 않습니다. 게시하는 CLI
-실행 파일은 Windows x64와 Linux x64용입니다.
+`Core`, `Cli`, `Update`는 `net10.0`입니다. `Core`와 `Cli`는 Windows API에
+의존하지 않고, `Update`는 Windows에서만 교체 파일의 실제 경로를 확인하는 함수
+하나를 호출합니다. 게시하는 CLI 실행 파일은 Windows x64와 Linux x64용입니다.
 `App`만 `net10.0-windows`와 WinForms에 의존하므로 GUI 실행은
 Windows 전용입니다.
 

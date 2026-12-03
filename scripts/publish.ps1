@@ -171,9 +171,29 @@ function New-ThirdPartyNotices {
     [System.IO.File]::WriteAllText($Destination, $text, [System.Text.UTF8Encoding]::new($false))
 }
 
+# One entry of the release manifest: an archive and the executable inside it.
+function New-ManifestAsset {
+    param(
+        [Parameter(Mandatory)] [string] $Product,
+        [Parameter(Mandatory)] [string] $Runtime,
+        [Parameter(Mandatory)] [string] $Archive,
+        [Parameter(Mandatory)] [string] $Executable
+    )
+
+    [ordered] @{
+        product = $Product
+        runtime = $Runtime
+        archive = [System.IO.Path]::GetFileName($Archive)
+        archiveSha256 = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        executable = [System.IO.Path]::GetFileName($Executable)
+        executableSha256 = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+
 Push-Location $repositoryRoot
 try {
     $archives = @()
+    $manifestAssets = @()
 
     foreach ($target in $cliTargets) {
         $runtime = $target.Runtime
@@ -235,6 +255,8 @@ try {
         }
 
         $archives += $archive
+        $manifestAssets += New-ManifestAsset -Product 'cli' -Runtime $runtime `
+            -Archive $archive -Executable $published[0].FullName
     }
 
     Restore-ForRuntime -Project $guiProject -Runtime 'win-x64'
@@ -261,8 +283,11 @@ try {
         "-p:InformationalVersion=$Version"
     )
 
-    if (-not (Get-ChildItem -LiteralPath $guiOutput -File)) {
-        throw 'The GUI publish completed without producing files.'
+    # The desktop app's upgrade accepts an archive holding exactly the
+    # executable and the two license files, so the publish must add nothing.
+    $guiPublished = @(Get-ChildItem -LiteralPath $guiOutput -Force)
+    if ($guiPublished.Count -ne 1 -or $guiPublished[0].Name -cne 'XlClean.exe') {
+        throw "The GUI publish produced '$($guiPublished.Name -join ', ')' instead of only 'XlClean.exe'."
     }
 
     Copy-Item -LiteralPath $licensePath -Destination $guiOutput
@@ -272,6 +297,8 @@ try {
     $guiArchive = Join-Path $bundleDirectory "xlclean-gui-$Version-win-x64.zip"
     Compress-Archive -Path (Join-Path $guiOutput '*') -DestinationPath $guiArchive -CompressionLevel Optimal
     $archives += $guiArchive
+    $manifestAssets += New-ManifestAsset -Product 'gui' -Runtime 'win-x64' `
+        -Archive $guiArchive -Executable $guiPublished[0].FullName
 
     $checksumLines = foreach ($archivePath in ($archives | Sort-Object)) {
         $hash = Get-FileHash -LiteralPath $archivePath -Algorithm SHA256
@@ -282,6 +309,21 @@ try {
     [System.IO.File]::WriteAllLines(
         $checksumPath,
         $checksumLines,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+
+    # Self-upgrade (src/XlClean.Update) reads this manifest: the latest one to
+    # find the newest release, and the installed one, whose executable digests
+    # identify an unmodified release installation.
+    $manifest = [ordered] @{
+        schemaVersion = 1
+        version = $Version
+        tag = "v$Version"
+        assets = @($manifestAssets)
+    }
+    [System.IO.File]::WriteAllText(
+        (Join-Path $bundleDirectory 'xlclean-release.json'),
+        ($manifest | ConvertTo-Json -Depth 4) + "`n",
         [System.Text.UTF8Encoding]::new($false)
     )
 

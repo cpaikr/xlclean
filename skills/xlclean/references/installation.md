@@ -19,8 +19,11 @@ Linux x64 (glibc); on any other platform, report that no executable is
 published. Keep the archive, `SHA256SUMS.txt`, and installer from the same
 release.
 
-There is no self-upgrade command. Upgrading means running the installer from
-a newer release over the existing installation. Releases before 4.0.0 were
+From 4.2.0, `xlclean upgrade` replaces an unmodified release installation with
+the latest release; `xlclean upgrade --check` only reports. Read its JSON
+`error.kind` and `error.help` when it fails. An installation of 4.1.0 or
+earlier has no such command: run the installer from the latest release over
+it once. Releases before 4.0.0 were
 named `excel-formula-remover` and install under a different name (on Windows,
 in a different folder); installing `xlclean` does not remove them.
 

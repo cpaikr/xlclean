@@ -2,12 +2,12 @@ namespace XlClean.Cli;
 
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Reflection;
 using System.Security;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using XlClean.Core;
+using XlClean.Update;
 
 internal delegate Task<FormulaRemovalBatchResult> FormulaRemovalConverter(
     FormulaRemovalRequest request,
@@ -18,6 +18,9 @@ internal delegate Task<StyleCleanupBatchResult> StyleCleanupConverter(
     StyleCleanupRequest request,
     IProgress<WorkbookProgress>? progress,
     CancellationToken cancellationToken);
+
+/// <summary>Checks for, or installs, the latest release over this executable.</summary>
+internal delegate Task<UpdateCheckResult> UpgradeRunner(bool checkOnly, CancellationToken cancellationToken);
 
 internal static class CliApplication
 {
@@ -37,8 +40,9 @@ internal static class CliApplication
           xlclean <command> --help
 
         Commands:
-          values  Replace formulas with their last saved cached values.
-          styles  Remove unused cell styles and formats, and merge identical formats.
+          values   Replace formulas with their last saved cached values.
+          styles   Remove unused cell styles and formats, and merge identical formats.
+          upgrade  Install the latest xlclean release over this executable.
 
         Options:
           -h, --help     Show this help, or a command's help after its name.
@@ -56,6 +60,8 @@ internal static class CliApplication
           summary  total, succeeded, failed, canceled.
           error    Set when the invocation itself failed (kind "usage" or
                    "unexpected"); files is then empty.
+        upgrade reports an "upgrade" object instead of files and summary; see
+        'xlclean upgrade --help'.
 
         Exit codes:
           0  Every workbook succeeded, or help or version was printed.
@@ -101,6 +107,44 @@ internal static class CliApplication
         name; the cleaned workbook still exceeds Excel's format limit.
 
         Run 'xlclean --help' for the output document and exit codes.
+
+        """;
+
+    private const string UpgradeHelpText =
+        """
+        Install the latest stable xlclean release over this executable.
+
+        Usage:
+          xlclean upgrade [--check]
+
+        Options:
+              --check    Report the latest release without downloading or changing
+                         anything.
+          -h, --help     Show this help.
+              --version  Show the version.
+
+        Only an executable installed unchanged from a release can upgrade: its
+        SHA-256 must match its release manifest. The new archive must match the
+        new release's manifest and SHA256SUMS.txt, and the new executable must
+        report the new version before it replaces this one. A failed replacement
+        restores the previous executable. Only this command contacts github.com.
+        Releases before 4.2.0 cannot upgrade themselves; install a newer release
+        once as the README describes.
+
+        Output: one JSON document on stdout, followed by a newline.
+          ok, version, command  As for every command.
+          upgrade  checkOnly, current, latest, updateAvailable, updated (true when
+                   this run installed latest), executable (the installed path),
+                   release (the release page). null when error is set.
+          error    kind, message, help. Kinds: usage, unsupported-installation,
+                   network, invalid-release, verification-failed, busy,
+                   upgrade-failed, recovery-required, canceled, unexpected.
+
+        Exit codes:
+          0  Checked or upgraded, including when already up to date.
+          1  The check or upgrade failed (see error).
+          2  Command-line usage error.
+        130  Canceled.
 
         """;
 
@@ -172,6 +216,22 @@ internal static class CliApplication
             StyleCleanupEngine.CleanAsync,
             cancellationToken);
 
+    internal static Task<int> RunAsync(
+        IReadOnlyList<string> arguments,
+        TextWriter standardOutput,
+        TextWriter standardError,
+        FormulaRemovalConverter converter,
+        StyleCleanupConverter styleCleaner,
+        CancellationToken cancellationToken) =>
+        RunAsync(
+            arguments,
+            standardOutput,
+            standardError,
+            converter,
+            styleCleaner,
+            RunUpgradeAsync,
+            cancellationToken);
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
@@ -182,6 +242,7 @@ internal static class CliApplication
         TextWriter standardError,
         FormulaRemovalConverter converter,
         StyleCleanupConverter styleCleaner,
+        UpgradeRunner upgrader,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
@@ -189,6 +250,7 @@ internal static class CliApplication
         ArgumentNullException.ThrowIfNull(standardError);
         ArgumentNullException.ThrowIfNull(converter);
         ArgumentNullException.ThrowIfNull(styleCleaner);
+        ArgumentNullException.ThrowIfNull(upgrader);
 
         CommandLineParseResult parseResult = CommandLineParser.Parse(arguments);
         if (parseResult.Kind == CommandLineParseKind.Help)
@@ -198,6 +260,7 @@ internal static class CliApplication
                 null => RootHelpText,
                 CliCommand.Values => ValuesHelpText,
                 CliCommand.Styles => StylesHelpText,
+                CliCommand.Upgrade => UpgradeHelpText,
                 _ => throw new UnreachableException(),
             };
             await standardOutput.WriteAsync(help.ReplaceLineEndings("\n")).ConfigureAwait(false);
@@ -208,6 +271,16 @@ internal static class CliApplication
         {
             await standardOutput.WriteAsync($"{CommandName} {Version}\n").ConfigureAwait(false);
             return SuccessExitCode;
+        }
+
+        if (parseResult.Kind == CommandLineParseKind.Failure && parseResult.Command == CliCommand.Upgrade)
+        {
+            await WriteUpgradeError(
+                standardOutput,
+                "usage",
+                parseResult.ErrorMessage!,
+                HelpHint(CliCommand.Upgrade)).ConfigureAwait(false);
+            return UsageErrorExitCode;
         }
 
         if (parseResult.Kind == CommandLineParseKind.Failure)
@@ -222,6 +295,12 @@ internal static class CliApplication
         }
 
         CliCommand command = parseResult.Command!.Value;
+        if (command == CliCommand.Upgrade)
+        {
+            return await RunUpgradeCommand(standardOutput, upgrader, parseResult.CheckOnly, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         CommandLineOptions options = parseResult.Options!;
         Func<Task<IReadOnlyList<FileReport>>> run;
         try
@@ -282,6 +361,103 @@ internal static class CliApplication
             return ConversionFailureExitCode;
         }
     }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "The process boundary reports unexpected failures without emitting unstable stack traces.")]
+    private static async Task<int> RunUpgradeCommand(
+        TextWriter output,
+        UpgradeRunner upgrader,
+        bool checkOnly,
+        CancellationToken cancellationToken)
+    {
+        UpdateCheckResult result;
+        try
+        {
+            result = await upgrader(checkOnly, cancellationToken).ConfigureAwait(false);
+        }
+        catch (UpdateException exception)
+        {
+            await WriteUpgradeError(
+                output,
+                FormatUpdateErrorKind(exception.Kind),
+                exception.Message,
+                exception.Hint ?? "Retry later.").ConfigureAwait(false);
+            return ConversionFailureExitCode;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await WriteUpgradeError(
+                output,
+                "canceled",
+                "The upgrade was canceled; the installation was not changed.",
+                "Run xlclean upgrade again.").ConfigureAwait(false);
+            return CanceledExitCode;
+        }
+        catch (Exception exception)
+        {
+            await WriteUpgradeError(
+                output,
+                "unexpected",
+                exception.Message,
+                "Run xlclean --version to confirm the installation, then retry.").ConfigureAwait(false);
+            return ConversionFailureExitCode;
+        }
+
+        await WriteDocument(output, writer =>
+        {
+            writer.WriteBoolean("ok", true);
+            writer.WriteString("version", Version);
+            writer.WriteString("command", FormatCommand(CliCommand.Upgrade));
+            writer.WriteStartObject("upgrade");
+            writer.WriteBoolean("checkOnly", checkOnly);
+            writer.WriteString("current", result.Current.ToString());
+            writer.WriteString("latest", result.Latest.ToString());
+            writer.WriteBoolean("updateAvailable", result.UpdateAvailable);
+            writer.WriteBoolean("updated", !checkOnly && result.UpdateAvailable);
+            writer.WriteString("executable", result.ExecutablePath);
+            writer.WriteString("release", result.ReleasePage.AbsoluteUri);
+            writer.WriteEndObject();
+            writer.WriteNull("error");
+        }).ConfigureAwait(false);
+        return SuccessExitCode;
+    }
+
+    private static async Task<UpdateCheckResult> RunUpgradeAsync(bool checkOnly, CancellationToken cancellationToken)
+    {
+        using SelfUpdater updater = new(UpdateTarget.ForCurrentProcess(UpdateProduct.Cli, Version));
+        return checkOnly
+            ? await updater.CheckAsync(cancellationToken).ConfigureAwait(false)
+            : await updater.UpgradeAsync(null, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task WriteUpgradeError(TextWriter output, string kind, string message, string help) =>
+        WriteDocument(output, writer =>
+        {
+            writer.WriteBoolean("ok", false);
+            writer.WriteString("version", Version);
+            writer.WriteString("command", FormatCommand(CliCommand.Upgrade));
+            writer.WriteNull("upgrade");
+            writer.WriteStartObject("error");
+            writer.WriteString("kind", kind);
+            writer.WriteString("message", message);
+            writer.WriteString("help", help);
+            writer.WriteEndObject();
+        });
+
+    private static string FormatUpdateErrorKind(UpdateErrorKind kind) =>
+        kind switch
+        {
+            UpdateErrorKind.UnsupportedInstallation => "unsupported-installation",
+            UpdateErrorKind.Network => "network",
+            UpdateErrorKind.InvalidRelease => "invalid-release",
+            UpdateErrorKind.VerificationFailed => "verification-failed",
+            UpdateErrorKind.Busy => "busy",
+            UpdateErrorKind.UpgradeFailed => "upgrade-failed",
+            UpdateErrorKind.RecoveryRequired => "recovery-required",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
 
     private static Func<Task<IReadOnlyList<FileReport>>> RunValues(
         FormulaRemovalRequest request,
@@ -494,21 +670,7 @@ internal static class CliApplication
             _ => throw new ArgumentOutOfRangeException(nameof(failureKind), failureKind, null),
         };
 
-    // The SDK appends "+<commit>" to the informational version; the release
-    // identity callers compare against is the part before it.
-    private static string ReadVersion()
-    {
-        string? informationalVersion = typeof(CliApplication).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
-            .InformationalVersion;
-        if (string.IsNullOrWhiteSpace(informationalVersion))
-        {
-            return "0.0.0";
-        }
-
-        int metadataIndex = informationalVersion.IndexOf('+', StringComparison.Ordinal);
-        return metadataIndex < 0 ? informationalVersion : informationalVersion[..metadataIndex];
-    }
+    private static string ReadVersion() => ReleaseVersion.ReadBuildVersion(typeof(CliApplication).Assembly);
 }
 
 /// <summary>One file's outcome as the JSON result reports it, whatever the command.</summary>

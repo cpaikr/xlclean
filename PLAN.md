@@ -2,9 +2,10 @@
 
 The 2026 rewrite is recorded in [plans/rewrite.md](plans/rewrite.md). The
 agent-facing CLI and consumer skill are designed in
-[plans/agent-cli.md](plans/agent-cli.md). The next release renames the tool
-`xlclean` and adds XLStylesTool-style cleanup; its design and order are in
-[plans/style-cleanup.md](plans/style-cleanup.md).
+[plans/agent-cli.md](plans/agent-cli.md). The `xlclean` rename and
+XLStylesTool-style cleanup are designed in
+[plans/style-cleanup.md](plans/style-cleanup.md), and self-upgrade of the CLI
+and GUI in [plans/self-upgrade.md](plans/self-upgrade.md).
 
 ## Goal
 
@@ -70,6 +71,11 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `styles` through the same engines; style mode hides the scope settings and
   the summary shows each file's style and format counts.
 - [x] Release 4.1.0 with the GUI change (2026-11-27).
+- [x] Self-upgrade ([plans/self-upgrade.md](plans/self-upgrade.md)):
+  `xlclean upgrade [--check]`, the GUI startup check and upgrade offer, the
+  `XlClean.Update` library, and the `xlclean-release.json` release manifest.
+- [ ] Release 4.2.0 with self-upgrade, then verify a real upgrade from 4.2.0
+  when the next release is published.
 
 ## Product constraints
 
@@ -101,8 +107,16 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - The repository is public at `cpaikr/xlclean` (moved from a private
   `sjunepark` repository on 2026-11-18 as `cpaikr/excel-tovalue`, renamed for
   4.0.0; GitHub redirects the old name), and releases download without a
-  login. The CLI has no update check or self-upgrade; reinstalling from a
-  newer release is the upgrade path.
+  login.
+- Only `xlclean upgrade` and the GUI's startup check and upgrade use the
+  network. An installation upgrades only when its executable's SHA-256 is the
+  one its own release manifest lists, and only to a release whose archive
+  matches that release's manifest and `SHA256SUMS.txt` and whose executable
+  reports the release version. Releases before 4.2.0 publish no manifest and
+  are updated by reinstalling.
+- Windows-specific code lives in `XlClean.App`, with one exception:
+  `XlClean.Update` calls `GetFinalPathNameByHandle` on Windows to refuse an
+  upgrade whose writes are redirected to private storage.
 - The source is licensed under the Elastic License 2.0
   ([LICENSE.md](LICENSE.md)), the same license as `cpaikr/darty`. From
   3.0.1 on, every release archive holds `LICENSE.md` beside the executable;

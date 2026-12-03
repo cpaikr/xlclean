@@ -46,6 +46,18 @@ public sealed class MainFormContractTests
     }
 
     [STATestMethod]
+    public void UpdateOfferIsEmptyUntilACheckFindsANewerRelease()
+    {
+        using MainForm form = new();
+
+        LinkLabel updateLink = Descendants(form).OfType<LinkLabel>().Single();
+
+        // Visible reads false for any control of a form not yet shown, so the
+        // empty text is what proves no offer was made.
+        Assert.AreEqual(string.Empty, updateLink.Text);
+    }
+
+    [STATestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void AccessKeysAreUniqueInEitherOperation(bool styles)
