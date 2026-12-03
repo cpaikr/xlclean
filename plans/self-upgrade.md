@@ -1,6 +1,7 @@
 # xlclean: self-upgrade
 
-Status: implemented (2026-12-03); not yet released.
+Status: released in 4.2.0 (2026-12-03); a real upgrade between two releases
+is not yet verified.
 [PLAN.md](../PLAN.md) owns current state; this document owns the design.
 
 ## Goal
