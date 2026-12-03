@@ -170,7 +170,8 @@
       "xlclean": {
         "type": "Project",
         "dependencies": {
-          "XlClean.Core": "[1.0.0, )"
+          "XlClean.Core": "[1.0.0, )",
+          "XlClean.Update": "[1.0.0, )"
         }
       },
       "xlclean.core": {
@@ -179,6 +180,9 @@
           "DocumentFormat.OpenXml": "[3.5.1, )",
           "System.IO.Packaging": "[10.0.10, )"
         }
+      },
+      "xlclean.update": {
+        "type": "Project"
       }
     }
   }

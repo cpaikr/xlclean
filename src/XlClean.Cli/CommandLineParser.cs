@@ -15,6 +15,7 @@ internal static class CommandLineParser
         {
             CliCommand.Values => "values",
             CliCommand.Styles => "styles",
+            CliCommand.Upgrade => "upgrade",
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, null),
         };
 
@@ -35,7 +36,9 @@ internal static class CommandLineParser
 
         IReadOnlyList<string> commandArguments = [.. arguments.Skip(1)];
         CommandLineParseResult? discovery = ParseDiscovery(commandArguments, command);
-        return discovery ?? ParseCommand(command, commandArguments);
+        return discovery ?? (command == CliCommand.Upgrade
+            ? ParseUpgrade(commandArguments)
+            : ParseCommand(command, commandArguments));
     }
 
     // Without a command only discovery works. An option first is the 3.x
@@ -88,7 +91,40 @@ internal static class CommandLineParser
         return versionRequested ? CommandLineParseResult.Version() : null;
     }
 
-    // Every command takes --output and workbooks; only values takes a scope.
+    // Upgrade takes only --check; it reads no workbooks.
+    private static CommandLineParseResult ParseUpgrade(IReadOnlyList<string> arguments)
+    {
+        bool checkOnly = false;
+        bool optionsEnded = false;
+        foreach (string argument in arguments)
+        {
+            if (!optionsEnded && argument == "--")
+            {
+                optionsEnded = true;
+            }
+            else if (!optionsEnded && argument == "--check")
+            {
+                if (checkOnly)
+                {
+                    return CommandLineParseResult.Failure(CliCommand.Upgrade, "Option '--check' was provided more than once.");
+                }
+
+                checkOnly = true;
+            }
+            else if (!optionsEnded && argument.StartsWith('-'))
+            {
+                return CommandLineParseResult.Failure(CliCommand.Upgrade, $"Unknown option '{argument}'.");
+            }
+            else
+            {
+                return CommandLineParseResult.Failure(CliCommand.Upgrade, "'xlclean upgrade' takes no workbooks.");
+            }
+        }
+
+        return CommandLineParseResult.Upgrade(checkOnly);
+    }
+
+    // Every workbook command takes --output and workbooks; only values takes a scope.
     private static CommandLineParseResult ParseCommand(CliCommand command, IReadOnlyList<string> arguments)
     {
         bool allowsScope = command == CliCommand.Values;
@@ -318,6 +354,7 @@ internal enum CliCommand
 {
     Values,
     Styles,
+    Upgrade,
 }
 
 internal enum CommandLineParseKind
@@ -332,12 +369,18 @@ internal enum CommandLineParseKind
 /// The command the arguments selected. For help it chooses between root and
 /// command help; for a failure it is null when no valid command was given.
 /// </param>
+/// <param name="Options">The workbook options of a successful values or styles command.</param>
+/// <param name="CheckOnly">Whether a successful upgrade command only reports.</param>
 internal sealed record CommandLineParseResult(
     CommandLineParseKind Kind,
     CliCommand? Command,
     CommandLineOptions? Options,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    bool CheckOnly = false)
 {
+    public static CommandLineParseResult Upgrade(bool checkOnly) =>
+        new(CommandLineParseKind.Success, CliCommand.Upgrade, null, null, checkOnly);
+
     public static CommandLineParseResult Success(CliCommand command, CommandLineOptions options) =>
         new(CommandLineParseKind.Success, command, options, null);
 

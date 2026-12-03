@@ -15,5 +15,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XlClean.Core\XlClean.Core.csproj" />
+    <ProjectReference Include="..\XlClean.Update\XlClean.Update.csproj" />
   </ItemGroup>
 </Project>
