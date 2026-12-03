@@ -74,8 +74,12 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] Self-upgrade ([plans/self-upgrade.md](plans/self-upgrade.md)):
   `xlclean upgrade [--check]`, the GUI startup check and upgrade offer, the
   `XlClean.Update` library, and the `xlclean-release.json` release manifest.
-- [ ] Release 4.2.0 with self-upgrade, then verify a real upgrade from 4.2.0
-  when the next release is published.
+- [x] Release 4.2.0 with self-upgrade (2026-12-03). The published manifest
+  matches every archive, `SHA256SUMS.txt`, and executable;
+  `xlclean upgrade --check` from the installed release reported it current, and
+  the GUI's startup cleanup removed a set-aside executable.
+- [ ] Verify a real upgrade from 4.2.0, CLI and GUI, when the next release is
+  published.
 
 ## Product constraints
 
