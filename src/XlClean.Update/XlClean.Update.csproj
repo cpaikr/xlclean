@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Description>Verified self-upgrade of standalone xlclean installations from GitHub releases.</Description>
+    <!-- The physical-path check calls one Windows function through a pointer buffer. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XlClean.Update.Tests" />
+  </ItemGroup>
+</Project>
