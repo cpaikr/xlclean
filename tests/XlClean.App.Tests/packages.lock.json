@@ -26,10 +26,7 @@
       "DocumentFormat.OpenXml.Framework": {
         "type": "Transitive",
         "resolved": "3.5.1",
-        "contentHash": "U5txtc3ORno73xQx9Lf2gWzfaSZnZwKHfLkTAslhlew9lxe5XbUiCt0dY1fHeAf8yRqszUAe5i/+xLC9R/Xfsw==",
-        "dependencies": {
-          "System.IO.Packaging": "10.0.2"
-        }
+        "contentHash": "U5txtc3ORno73xQx9Lf2gWzfaSZnZwKHfLkTAslhlew9lxe5XbUiCt0dY1fHeAf8yRqszUAe5i/+xLC9R/Xfsw=="
       },
       "Microsoft.ApplicationInsights": {
         "type": "Transitive",
@@ -162,23 +159,21 @@
         "resolved": "13.0.3",
         "contentHash": "HrC5BXdl00IP9zeV+0Z848QWPAoCr9P3bDEZguI+gkLcBKAOxix/tLEAAHC+UvDNPv4a2d18lOReHMOagPa+zQ=="
       },
-      "System.IO.Packaging": {
-        "type": "Transitive",
-        "resolved": "10.0.10",
-        "contentHash": "SZT8XZ8Tktdnhaq5eWOJWN0VBczFZ7l6K5C5ykbaQFXZ0Uv8UBJwQcYUM1NVk5pKAmPlHnancMh33jF6IKnUrg=="
-      },
       "XlClean": {
         "type": "Project",
         "dependencies": {
-          "XlClean.Core": "[1.0.0, )"
+          "XlClean.Core": "[1.0.0, )",
+          "XlClean.Update": "[1.0.0, )"
         }
       },
       "xlclean.core": {
         "type": "Project",
         "dependencies": {
-          "DocumentFormat.OpenXml": "[3.5.1, )",
-          "System.IO.Packaging": "[10.0.10, )"
+          "DocumentFormat.OpenXml": "[3.5.1, )"
         }
+      },
+      "xlclean.update": {
+        "type": "Project"
       }
     }
   }

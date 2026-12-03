@@ -20,6 +20,9 @@
         "dependencies": {
           "DocumentFormat.OpenXml": "[3.5.1, )"
         }
+      },
+      "xlclean.update": {
+        "type": "Project"
       }
     }
   }

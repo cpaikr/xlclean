@@ -3,7 +3,7 @@ namespace XlClean.App;
 using System.Security;
 using XlClean.Core;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private const int WindowWidth = 860;
     private const int WindowHeight = 700;
@@ -58,6 +58,8 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             conversionController.Dispose();
+            updateCheckCancellation.Cancel();
+            updateCheckCancellation.Dispose();
             toolTip.Dispose();
             titleFont.Dispose();
         }
@@ -69,6 +71,7 @@ internal sealed class MainForm : Form
     {
         base.OnShown(e);
         addFilesButton.Select();
+        _ = CheckForUpdateAsync();
     }
 
     private void InitializeWindow()
@@ -414,8 +417,11 @@ internal sealed class MainForm : Form
         cancelButton.Enabled = false;
         cancelButton.TabIndex = 1;
 
+        ConfigureUpdateLink();
+
         actions.Controls.Add(convertButton);
         actions.Controls.Add(cancelButton);
+        actions.Controls.Add(updateLink);
         return actions;
     }
 
@@ -640,9 +646,19 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (IsNonInteractiveCloseReason(e.CloseReason))
+        // An update stops quickly when canceled, but exiting while it swaps
+        // files could leave no executable, so the window closes once it ends.
+        if (IsNonInteractiveCloseReason(e.CloseReason) && !IsUpdating)
         {
             allowClose = true;
+            RequestCancellation();
+            return;
+        }
+
+        if (IsUpdating && IsNonInteractiveCloseReason(e.CloseReason))
+        {
+            e.Cancel = true;
+            closeAfterCancellation = true;
             RequestCancellation();
             return;
         }
@@ -655,8 +671,10 @@ internal sealed class MainForm : Form
 
         DialogResult choice = MessageBox.Show(
             this,
-            $"{CurrentText.VerbObject} 안전하게 취소한 뒤 창을 닫을까요?\n\n이미 완료된 파일은 그대로 유지되고, 처리 중인 임시 파일은 정리됩니다.",
-            $"{CurrentText.Verb} 중",
+            IsUpdating
+                ? "업데이트를 취소한 뒤 창을 닫을까요?\n\n설치를 이미 시작했다면 마친 뒤 닫습니다. 그 전이면 현재 버전이 그대로 유지됩니다."
+                : $"{CurrentText.VerbObject} 안전하게 취소한 뒤 창을 닫을까요?\n\n이미 완료된 파일은 그대로 유지되고, 처리 중인 임시 파일은 정리됩니다.",
+            IsUpdating ? "업데이트 중" : $"{CurrentText.Verb} 중",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2);
@@ -797,6 +815,7 @@ internal sealed class MainForm : Form
         startRowInput.Enabled = !processing;
         excludedSheetsTextBox.Enabled = !processing;
         cancelButton.Enabled = processing;
+        updateLink.Enabled = !processing;
         UpdateActionState();
     }
 
@@ -873,7 +892,7 @@ internal sealed class MainForm : Form
 
     private void RequestCancellation()
     {
-        if (!isProcessing || !conversionController.RequestCancellation())
+        if (RequestUpdateCancellation() || !isProcessing || !conversionController.RequestCancellation())
         {
             return;
         }
