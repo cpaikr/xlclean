@@ -111,8 +111,7 @@ public static class FormulaRemovalEngine
         List<string> warnings = [];
         if (workbook.CalculationProperties?.CalculationMode?.Value == CalculateModeValues.Manual)
         {
-            warnings.Add(
-                "The workbook uses manual calculation; cached formula values may be out of date.");
+            warnings.Add(CachedFormulaValue.ManualCalculationWarning);
         }
 
         int removedFormulas = 0;
@@ -272,7 +271,7 @@ public static class FormulaRemovalEngine
                                 if (!HasCachedValue(cell))
                                 {
                                     string cellReference = cell.CellReference?.Value ?? $"row {rowNumber}";
-                                    throw new MissingCachedValueException(sheetName, cellReference);
+                                    throw CachedFormulaValue.Missing(sheetName, cellReference);
                                 }
 
                                 cell.CellFormula.Remove();
@@ -463,25 +462,8 @@ public static class FormulaRemovalEngine
         return (firstCell, lastCell, firstRow, lastRow);
     }
 
-    /// <summary>
-    /// A formula cell has a cached result when it has a value element, and that value is not
-    /// empty unless the result is text.
-    /// </summary>
-    /// <remarks>
-    /// Writers such as openpyxl emit an empty <c>&lt;v&gt;&lt;/v&gt;</c> for formulas they never
-    /// calculated. For a number, boolean, or error cell that is no result at all, and keeping it
-    /// would silently blank the cell. Excel saves a formula that returns "" as <c>t="str"</c> with
-    /// an empty value, which is a real result.
-    /// </remarks>
-    private static bool HasCachedValue(Cell cell)
-    {
-        if (cell.CellValue is not { } value)
-        {
-            return false;
-        }
-
-        return value.Text.Length > 0 || cell.DataType?.Value == CellValues.String;
-    }
+    private static bool HasCachedValue(Cell cell) =>
+        CachedFormulaValue.IsPresent(cell.CellValue?.Text, cell.DataType?.Value == CellValues.String);
 
     private static uint GetRowIndex(OpenXmlReader reader)
     {
@@ -542,10 +524,4 @@ public static class FormulaRemovalEngine
         {
         }
     }
-
-    private sealed class MissingCachedValueException(string sheetName, string cellReference)
-        : WorkbookFailureException(
-            WorkbookFailureKind.MissingCachedValue,
-            $"Worksheet '{sheetName}', cell '{cellReference}' has a formula but no cached value. " +
-            "Open and recalculate the workbook in Excel, save it, and try again.");
 }

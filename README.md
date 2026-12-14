@@ -9,8 +9,13 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
   스타일과 셀 서식을 지우고, 똑같아 보이는 셀 서식을 합칩니다. "서로 다른 셀
   서식이 너무 많습니다" 오류나 다른 통합 문서에서 복사되어 쌓인 수천 개의
   스타일을 정리할 때 씁니다.
+- **시트 추출**(`xlclean extract`): 지정한 시트만 남긴 공유용 사본을 만듭니다.
+  남긴 시트끼리의 수식은 그대로 두고, 지운 시트나 다른 통합 문서를 읽는 수식을
+  마지막으로 저장된 계산값으로 바꿉니다. `INDIRECT`처럼 대상을 확인할 수 없는
+  수식도 값으로 바꿉니다. 자세한 규칙은 [시트 추출 범위](#시트-추출-범위)에
+  있습니다.
 
-> `values`는 수식을 계산하지 않습니다. Excel에서 통합 문서를 다시 계산하고
+> `values`와 `extract`는 수식을 계산하지 않습니다. Excel에서 통합 문서를 다시 계산하고
 > 저장한 뒤 사용하세요. 특히 수동 계산 모드인 파일은 저장된 값이 오래되었을 수
 > 있습니다.
 
@@ -22,8 +27,9 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
 - 결과를 증명할 수 없으면 해당 파일 전체를 실패 처리하며 부분 출력은 남기지
   않습니다. 배치의 다른 파일은 계속 처리합니다.
 - 기존 파일과 앞서 만든 출력은 덮어쓰지 않습니다. `Book.xlsx`의 첫 출력은
-  `Book_수식제거.xlsx`(`values`) 또는 `Book_스타일정리.xlsx`(`styles`), 다음
-  충돌은 `Book_수식제거 (2).xlsx`처럼 번호가 붙습니다.
+  `Book_수식제거.xlsx`(`values`), `Book_스타일정리.xlsx`(`styles`),
+  `Book_시트추출.xlsx`(`extract`)이고, 다음 충돌은 `Book_수식제거 (2).xlsx`처럼
+  번호가 붙습니다.
 - 취소 전에 완료된 출력은 유지하고, 처리 중이던 임시 파일은 정리합니다.
 - `.xlsm`과 `.xlsb`의 VBA 프로젝트를 보존합니다.
 
@@ -67,11 +73,67 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
   때.
 - 정리할 것이 없으면 원본과 같은 사본을 게시합니다.
 
+## 시트 추출 범위
+
+`extract`는 지정한 워크시트만 남긴 사본을 만듭니다. 원본에서 나머지 시트를
+지우는 방식이라 남긴 시트의 서식, 테마, 열 너비, 인쇄 설정, 시트끼리의 수식이
+그대로 남습니다.
+
+- **남기는 것**: `--sheet`로 지정한 워크시트. 순서는 통합 문서의 순서를
+  따릅니다. 남긴 시트만 읽는 수식, 정의된 이름, 표, 조건부 서식, 데이터 유효성
+  검사, 차트, 피벗 테이블은 바꾸지 않습니다.
+- **값으로 고정하는 것**: 남긴 시트의 수식이 지운 시트(그 시트의 표와 시트
+  수준 이름, 그 시트를 걸치는 3차원 참조 포함), 다른 통합 문서, 지운 정의된
+  이름을 읽으면 마지막으로 저장된 값으로 바꿉니다. `INDIRECT`와 시트 구성에
+  따라 결과가 달라지는 함수(`SHEET`, `SHEETS`, `GET.CELL`, `GET.WORKBOOK`,
+  `EVALUATE`, `TEXTREF`, `GET.DOCUMENT`, `NAMES`, `GET.DEF`)를 부르는 수식, 이
+  도구가 끝까지 읽지 못한 수식도 값으로 바꿉니다. 하나라도 값으로 바꾸면
+  데이터 테이블(가상 분석)도 값으로 바꿉니다. 열 때 다시 계산하면서 고정된
+  값으로 표를 새로 채우기 때문입니다. 배열 수식이나 동적 배열 수식을 하나라도
+  값으로 바꾸면 분산 범위 연산자(`A1#`)를 쓰는 수식과 이름도 모두 값으로
+  바꾸거나 지웁니다. 값으로 바꾼 수식은 더 이상 분산되지 않아 다시 계산하면
+  `#REF!`가 되기 때문입니다. 수식을 잃을 수는 있어도 숫자를 잃지는 않습니다.
+- **지우는 것**: 나머지 시트, 지운 시트를 읽는 정의된 이름과 표 수식 정의, 다른
+  통합 문서 연결과 그 캐시 값, 남긴 피벗 테이블이 쓰지 않으면서 이 통합 문서의
+  범위·표·이름을 원본으로 하는 피벗 캐시, 남긴 셀이 쓰지 않는 공유 문자열, 문서
+  속성의 시트 목록, 미리 보기 그림, 웹 게시 항목. 시트를 지웠거나
+  수식·이름·연결을 값으로 바꾸거나 지웠으면 계산 체인도 지우고, 결과를 열 때
+  Excel이 전체를 다시 계산하도록 요청합니다. 세 형식 모두 같습니다.
+- **파일을 실패 처리하는 것**: 조건부 서식, 데이터 유효성 검사, 스파크라인,
+  차트, 도형 텍스트 연결, 연결된 그림, 양식 컨트롤, 피벗 테이블은 값으로 바꿀
+  수 없습니다. 남긴 시트의 이런 항목이 지운 시트나 다른 통합 문서를 읽거나,
+  값으로 바꾼 배열 수식이 있는데 분산 범위 연산자를 쓰면
+  `unsupported-workbook-content`로 실패합니다. 슬라이서, 시간 표시 막대, Power
+  Pivot 데이터 모델, 시트 밖에 둔 피벗 테이블이 있는 통합 문서와 워크시트가 아닌
+  시트(차트 시트, 매크로 시트)를 지정한 경우도 같습니다. `.xlsb`의 사용자
+  지정 보기, 시트에 붙은 웹 게시 항목, 이 도구가 모르는 레코드도 같은 종류로
+  실패합니다. 지정한 시트가
+  없거나 남길 시트가 모두 숨겨져 있으면 `invalid-input`, 값으로 바꿀 수식에
+  저장된 계산값이 없으면 `missing-cached-value`로 실패합니다.
+- **경고**: 수동 계산 모드(저장값이 오래되었을 수 있음), `INDIRECT` 같은 함수
+  때문에 값으로 바꾼 수식 수, 조건부 서식이나 데이터 유효성 검사에 남아 대상을
+  확인하지 못한 `INDIRECT` 같은 함수 수, 지운 시트를 가리키는 하이퍼링크 수
+  (링크는 남지만 갈 곳이 없음), VBA 프로젝트(그대로 남으므로 지운 시트를 쓰는
+  매크로는 실패함).
+- **지우지 않는 것**: VBA 프로젝트, 사용자 지정 XML, 리치 데이터, 문서 속성,
+  프린터 설정, 쓰이지 않는 스타일은 그대로 둡니다. 외부 데이터, OLAP 큐브, 통합,
+  시나리오를 원본으로 하는 피벗 캐시도 쓰는 피벗 테이블이 없어도 캐시 값과 함께
+  남습니다. `CUBEVALUE` 같은 큐브 함수는 피벗 테이블 없이 OLAP 캐시를 쓰기
+  때문입니다. 지운 시트의 흔적이 이런 부분에 남을 수 있으니 공유 전에
+  확인하세요. 쓰이지 않는 스타일은 결과에 `xlclean styles`를 실행해
+  정리합니다.
+- 게시 전에 원본과 결과를 다시 읽어, 남긴 시트의 모든 셀이 원본과 같은지(수식을
+  지운 셀은 저장값이 같은지), 남은 참조가 모두 결과 안의 시트와 이름을
+  가리키는지, 위에서 지운다고 한 것 말고는 원본의 부분, 관계, 정의된 이름이 모두
+  남았는지 확인합니다. 다르면 출력하지 않습니다.
+
+GUI는 아직 시트 추출을 제공하지 않습니다. CLI를 쓰세요.
+
 ## Windows GUI
 
 릴리스의 `xlclean-gui-<version>-win-x64.zip`을 풀고 `XlClean.exe`를 실행합니다.
-GUI 릴리스에는 .NET 런타임이 포함되어 있습니다. GUI는 CLI와 같은 엔진으로 두
-작업을 제공합니다.
+GUI 릴리스에는 .NET 런타임이 포함되어 있습니다. GUI는 CLI와 같은 엔진으로
+`values`와 `styles` 두 작업을 제공합니다. 시트 추출은 아직 CLI에서만 됩니다.
 
 1. **작업**에서 **수식을 값으로 바꾸기**(`xlclean values`) 또는 **스타일
    정리**(`xlclean styles`)를 고릅니다.
@@ -208,6 +270,7 @@ xlclean upgrade
 ```powershell
 xlclean values --output .\converted .\Book.xlsx
 xlclean styles --output .\cleaned .\Bloated.xlsx
+xlclean extract --output .\shared --sheet 요약 --sheet "KPI 표" .\Model.xlsx
 ```
 
 `values`는 여러 파일, 시작 행, 제외 패턴을 함께 지정할 수 있습니다.
@@ -221,15 +284,21 @@ xlclean values `
   .\Book.xlsx .\MacroBook.xlsm
 ```
 
-두 작업을 모두 하려면 `values`의 출력에 `styles`를 실행합니다.
+두 작업을 모두 하려면 `values`의 출력에 `styles`를 실행합니다. `extract`의
+출력에도 같은 방법으로 쓰이지 않는 스타일을 정리할 수 있습니다.
+
+`extract`의 `--sheet`는 남길 시트마다 한 번씩 씁니다. 시트 이름에 쉼표나 공백이
+들어갈 수 있어 한 값에 여러 이름을 적지 않습니다. 배치의 모든 통합 문서에
+지정한 시트가 모두 있어야 하며, 없는 파일은 실패 처리합니다.
 
 ### 옵션
 
 | 옵션 | 명령 | 설명 |
 | --- | --- | --- |
-| `-o`, `--output <directory>` | `values`, `styles` | 필수 출력 폴더. 한 번만 지정합니다. |
+| `-o`, `--output <directory>` | `values`, `styles`, `extract` | 필수 출력 폴더. 한 번만 지정합니다. |
 | `-r`, `--start-row <number>` | `values` | 변환을 시작할 행. 기본값 `1`, 범위 `1`~`1048576`. |
 | `-x`, `--exclude <pattern>` | `values` | 수식을 유지할 시트 이름 조각. 여러 번 지정할 수 있습니다. |
+| `-s`, `--sheet <name>` | `extract` | 필수. 남길 워크시트 이름. 여러 번 지정할 수 있으며, 대소문자를 구분하지 않고 이름 전체가 일치해야 합니다. `-`로 시작하는 이름은 `--sheet=<name>`으로 씁니다. |
 | `--check` | `upgrade` | 새 버전 확인만 하고 아무것도 바꾸지 않습니다. |
 | `-h`, `--help` | 모두 | 도움말. 명령 이름 뒤에 쓰면 그 명령의 도움말입니다. |
 | `--version` | 모두 | `xlclean <version>`을 출력합니다. |
@@ -280,20 +349,23 @@ xlclean values `
 실제 출력은 한 줄입니다. 위 예시는 읽기 쉽게 줄을 나눈 것입니다.
 
 - `ok`: 모든 파일이 성공해 종료 코드가 `0`일 때만 `true`입니다.
-- `command`: 실행한 명령(`values`, `styles`, `upgrade`). 올바른 명령이 없으면
-  `null`.
+- `command`: 실행한 명령(`values`, `styles`, `extract`, `upgrade`). 올바른
+  명령이 없으면 `null`.
 - `files`: 요청 순서의 파일별 결과. `status`는 `converted` 또는 `failed`입니다.
   출력 파일 이름은 충돌을 피해 정해지므로 항상 `output`에서 읽으세요.
-- `changes`: 명령별 개수. 실패한 파일은 `null`입니다.
+- `changes`: 명령이 바꾼 내용. 실패한 파일은 `null`입니다.
   - `values`: `removedFormulas`, `removedTableFormulaDefinitions`,
     `processedSheets`, `excludedSheets`.
   - `styles`: `cellStyles`와 `cellFormats`의 전후 개수, `mergedCellFormats`.
+  - `extract`: `keptSheets`와 `removedSheets`(통합 문서 순서의 시트 이름
+    배열), `frozenFormulas`, `removedDefinedNames`, `removedExternalLinks`,
+    `removedTableFormulaDefinitions`.
 - `failure.kind`: `invalid-input`, `missing-cached-value`,
   `formula-range-crosses-boundary`, `invalid-workbook`, `file-access`,
   `unsupported-workbook-content`, `unexpected` 중 하나입니다. `message`는
   진단용 문장이며 식별자가 아닙니다.
-- `warnings`: 수동 계산 모드, 매크로가 있는 파일의 스타일 제거, 서식 한도 초과
-  같은 경고 문장입니다.
+- `warnings`: 수동 계산 모드, 매크로가 있는 파일의 스타일 제거, 서식 한도
+  초과, 시트 추출의 `INDIRECT`·하이퍼링크·VBA 프로젝트 같은 경고 문장입니다.
 - `summary`: 전체, 성공, 실패 수와 취소 여부입니다.
 - `error`: 명령 자체가 실패했을 때만 값이 있습니다. `kind`는 `usage` 또는
   `unexpected`이며, 이때 `files`는 비어 있습니다.
@@ -448,6 +520,7 @@ plans/rewrite.md                  2026 재작성 설계 기록
 plans/agent-cli.md                에이전트용 CLI와 스킬 설계 기록
 plans/style-cleanup.md            xlclean 이름 변경과 스타일 정리 설계
 plans/self-upgrade.md             자체 업그레이드 설계
+plans/extract.md                  시트 추출 설계
 ```
 
 `Core`, `Cli`, `Update`는 `net10.0`입니다. `Core`와 `Cli`는 Windows API에

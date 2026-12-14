@@ -4,8 +4,9 @@ The 2026 rewrite is recorded in [plans/rewrite.md](plans/rewrite.md). The
 agent-facing CLI and consumer skill are designed in
 [plans/agent-cli.md](plans/agent-cli.md). The `xlclean` rename and
 XLStylesTool-style cleanup are designed in
-[plans/style-cleanup.md](plans/style-cleanup.md), and self-upgrade of the CLI
-and GUI in [plans/self-upgrade.md](plans/self-upgrade.md).
+[plans/style-cleanup.md](plans/style-cleanup.md), self-upgrade of the CLI
+and GUI in [plans/self-upgrade.md](plans/self-upgrade.md), and sheet
+extraction in [plans/extract.md](plans/extract.md).
 
 ## Goal
 
@@ -80,6 +81,15 @@ files, without modifying source workbooks or overwriting earlier outputs.
   the GUI's startup cleanup removed a set-aside executable.
 - [ ] Verify a real upgrade from 4.2.0, CLI and GUI, when the next release is
   published.
+- [x] Design `xlclean extract`: keep named worksheets, freeze formulas that
+  read the removed ones ([plans/extract.md](plans/extract.md), 2026-12-14).
+- [x] `xlclean extract` for `.xlsx`/`.xlsm`: reference scanner, taint model,
+  streaming transform, leftover scan of drawings, charts, controls, and pivot
+  caches, an independent verifier, and the CLI command.
+- [x] `xlclean extract` for `.xlsb`: `rgce` token walker, record tables
+  confirmed against Excel-saved fixtures, `BrtExternSheet` and defined-name
+  renumbering, transform, and verifier.
+- [ ] Release `extract` (Core and CLI); add it to the GUI.
 
 ## Product constraints
 
@@ -99,6 +109,14 @@ files, without modifying source workbooks or overwriting earlier outputs.
   and custom totals formulas are removed. Excel refuses to open a table whose
   totals cell holds a value but whose column has no totals function; removing
   the function was the earlier `.xlsx` behavior and produced such files.
+- `extract` never leaves a reference it cannot prove: a kept formula that may
+  read a removed sheet, another workbook, or a removed name becomes its saved
+  value, and a non-cell location (conditional format, validation, chart,
+  control, pivot table) that reads one fails the file, because it cannot be
+  frozen. The one exception is `INDIRECT` or a sheet-set function inside a
+  conditional format or validation: its target cannot be resolved either, so
+  it stays and is counted in a warning. A spill reference (`A1#`) freezes,
+  or fails such a location, whenever any array formula freezes.
 - Windows is required only for the graphical app. The conversion engine and
   command-line workflow remain independently testable.
 - The CLI is a versioned process API. Stdout is one newline-terminated JSON
@@ -218,6 +236,36 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `THIRD-PARTY-NOTICES.txt`. The released `XlClean.exe` reports
   `4.1.0+226c4d8` and opened the new window ("xlclean - Excel 정리 도구").
   The CLI install was not repeated; the CLI is unchanged since 4.0.1.
+- `xlclean extract` (2026-12-14, branch `feat/extract-sheets`, not released):
+  586 tests pass (Core 414, CLI 91, App and Update 81). After the second
+  `.xlsb` review (shared ranges keyed by the cell their record follows,
+  `FRTHeader` flags, empty names, web-publish items, custom views, the
+  `.xlsb` table formula count, and the `ExtractFormulas` fixture), the built
+  CLI's outputs went through Excel 16 in its own hidden instance: eight
+  extractions of the four `.xlsb` fixtures, one of `ExtractFormulas` with its
+  shared ranges moved left of their anchors, and an Excel-built workbook as
+  `.xlsx` and as `.xlsb` (cross-sheet formulas, a what-if data table whose
+  driving formula reads a removed sheet, a chart whose series use
+  workbook-level names, a table, shared formulas, and 3-D sums). Every output
+  opened with no repair log or "[Repaired]" caption, frozen cells (data-table
+  cells included) held the source values, kept formulas kept their text and
+  gave the source values before and after `CalculateFull`, and Excel re-saved
+  each one. The one difference was `INFO("numfile")`, which counts the
+  worksheets of every open workbook and is not on the sheet-set list in either
+  format. The first Excel desktop round trip ran before both reviews (Excel
+  16, its own hidden instance): OpenXML outputs of a four-sheet workbook
+  reopened with no repair prompt and identical values; `.xlsb` outputs of eight
+  extractions from three Excel-saved fixtures (removed external links, removed
+  middle sheets, renumbered local and workbook names, kept conditional formats,
+  validations, and sparklines) reopened with no repair prompt, showed identical
+  values before and after `CalculateFull`, kept every kept formula's text, and
+  reopened after Excel re-saved them. The round trips ran before the same-day
+  review fixes (data tables, `[0]` chart names, linked pictures, web-publish
+  entries, thumbnail), which unit tests cover. Excel writes chart series that
+  use a workbook-level name as `[0]!Name`. Not covered: a macro workbook with a
+  real VBA project, XLM macro and dialog sheets, `BrtSupSame` and `BrtSupAddin`
+  links, several external workbooks in one file, totals-row formula removal in
+  `.xlsb`, and real-world samples.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
@@ -226,3 +274,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
 
 - Style cleanup samples: whether the owner supplies real bloated workbooks
   (see [plans/style-cleanup.md](plans/style-cleanup.md#open-questions)).
+- `extract` and VBA: a macro workbook keeps a document module for each
+  removed sheet in its project. Whether Excel opens such a file without a
+  repair prompt is untested; if it does not, macro workbooks fail until the
+  owner chooses between that and dropping the project
+  ([plans/extract.md](plans/extract.md#open-questions)).

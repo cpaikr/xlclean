@@ -18,7 +18,6 @@ internal static class XlsbFormulaRemover
 {
     private const int CopyBufferSize = 1024 * 1024;
     private const int CancellationCheckInterval = 4096;
-    private const int CellLength = 8;
     private const int RowRangeLength = 16;
 
     private const string CalculationChainRelationship =
@@ -46,7 +45,7 @@ internal static class XlsbFormulaRemover
 
         List<string> warnings = [];
         if (workbook.CalculationProperties is { } calculationProperties &&
-            calculationProperties.ReadUInt32(CalculationPropertiesLayout.AutoRecalcOffset) == 0)
+            XlsbFormulaCells.IsManualCalculation(calculationProperties))
         {
             warnings.Add(
                 "The workbook uses manual calculation; cached formula values may be out of date.");
@@ -138,6 +137,10 @@ internal static class XlsbFormulaRemover
                 Biff12Record? pendingCellMetadata = null;
                 long recordCount = 0;
 
+                // The row of the formula cell the current record directly follows: a shared or
+                // array range belongs to that cell ([MS-XLSB] 2.5.98.40 PtgExp).
+                long? previousFormulaRow = null;
+
                 while (reader.TryRead(out Biff12Record record))
                 {
                     if (++recordCount % CancellationCheckInterval == 0)
@@ -145,6 +148,8 @@ internal static class XlsbFormulaRemover
                         cancellationToken.ThrowIfCancellationRequested();
                     }
 
+                    long? anchorRow = previousFormulaRow;
+                    previousFormulaRow = XlsbFormulaCells.IsFormula(record.Type) ? currentRow : null;
                     switch (record.Type)
                     {
                         case RecordType.RowHeader:
@@ -165,7 +170,7 @@ internal static class XlsbFormulaRemover
                             if (GetOneBasedRow(currentRow) >= startRow)
                             {
                                 pendingCellMetadata = null;
-                                Biff12Writer.Write(staging, ToValueRecord(record));
+                                Biff12Writer.Write(staging, XlsbFormulaCells.ToValueRecord(record));
                                 removedFormulas++;
                                 changed = true;
                                 continue;
@@ -177,7 +182,7 @@ internal static class XlsbFormulaRemover
                         case RecordType.SharedFormula:
                         case RecordType.DataTable:
                             FlushPending(staging, ref pendingCellMetadata);
-                            Biff12Record? retained = AdjustRangeDefinition(record, sheetName, startRow);
+                            Biff12Record? retained = AdjustRangeDefinition(record, sheetName, startRow, anchorRow);
                             if (retained is { } kept)
                             {
                                 Biff12Writer.Write(staging, kept);
@@ -244,35 +249,12 @@ internal static class XlsbFormulaRemover
         }
     }
 
-    private static Biff12Record ToValueRecord(Biff12Record formula)
-    {
-        byte[] data = formula.Data;
-        switch (formula.Type)
-        {
-            case RecordType.FormulaNumber:
-                formula.RequireLength(CellLength + sizeof(double) + sizeof(ushort));
-                return new Biff12Record(RecordType.CellReal, data[..(CellLength + sizeof(double))]);
-
-            case RecordType.FormulaBoolean:
-                formula.RequireLength(CellLength + 1 + sizeof(ushort));
-                return new Biff12Record(RecordType.CellBoolean, data[..(CellLength + 1)]);
-
-            case RecordType.FormulaError:
-                formula.RequireLength(CellLength + 1 + sizeof(ushort));
-                return new Biff12Record(RecordType.CellError, data[..(CellLength + 1)]);
-
-            case RecordType.FormulaString:
-                _ = formula.ReadWideString(CellLength, out int valueEnd);
-                formula.RequireLength(valueEnd + sizeof(ushort));
-                return new Biff12Record(RecordType.CellString, data[..valueEnd]);
-
-            default:
-                throw new InvalidOperationException($"Record {formula.Type} is not a formula cell.");
-        }
-    }
-
+    /// <param name="anchorRow">
+    /// The zero-based row of the formula cell the record directly follows; null when it follows
+    /// none (a data table follows a value cell).
+    /// </param>
     /// <returns>The record to keep, or <see langword="null"/> when every covered cell was converted.</returns>
-    private static Biff12Record? AdjustRangeDefinition(Biff12Record record, string sheetName, int startRow)
+    private static Biff12Record? AdjustRangeDefinition(Biff12Record record, string sheetName, int startRow, long? anchorRow)
     {
         record.RequireLength(RowRangeLength);
         RowRange range = RowRange.Read(record, 0);
@@ -290,7 +272,19 @@ internal static class XlsbFormulaRemover
                 return null;
             }
 
-            // The anchor is the first cell, which stays a formula above the boundary.
+            // The range belongs to its anchor, the formula cell it follows, which may lie anywhere
+            // in the range. Shortened, it stays valid only while the anchor stays a formula above
+            // the boundary; otherwise the cells above would share a converted cell's formula.
+            if (anchorRow is not { } anchor)
+            {
+                throw new InvalidDataException($"Worksheet '{sheetName}' has a shared formula that does not follow a formula cell.");
+            }
+
+            if (GetOneBasedRow(anchor) >= startRow)
+            {
+                throw new FormulaRangeBoundaryException("shared formula", sheetName, range.FirstCellReference(), reference, startRow);
+            }
+
             byte[] shortened = (byte[])record.Data.Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(shortened.AsSpan(4), checked((uint)(startRow - 2)));
             return new Biff12Record(record.Type, shortened);
@@ -438,15 +432,7 @@ internal static class XlsbFormulaRemover
             return;
         }
 
-        Biff12Record properties = records[index];
-        properties.RequireLength(CalculationPropertiesLayout.FlagsOffset + sizeof(ushort));
-        byte[] data = (byte[])properties.Data.Clone();
-        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(CalculationPropertiesLayout.RecalcIdOffset), 0);
-        Span<byte> flags = data.AsSpan(CalculationPropertiesLayout.FlagsOffset, sizeof(ushort));
-        BinaryPrimitives.WriteUInt16LittleEndian(
-            flags,
-            (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(flags) | CalculationPropertiesLayout.ForceRecalculationFlags));
-        records[index] = new Biff12Record(properties.Type, data);
+        records[index] = XlsbFormulaCells.RequestFullCalculation(records[index]);
 
         using Stream destination = workbookPart.GetStream(FileMode.Create, FileAccess.Write);
         foreach (Biff12Record record in records)
@@ -463,7 +449,7 @@ internal static class XlsbFormulaRemover
         {
             if (record.Type == RecordType.CalculationProperties)
             {
-                record.RequireLength(CalculationPropertiesLayout.FlagsOffset + sizeof(ushort));
+                _ = XlsbFormulaCells.IsManualCalculation(record); // Rejects a truncated record early.
                 calculationProperties = record;
             }
         }
@@ -541,16 +527,12 @@ internal static class XlsbFormulaRemover
     private static class RecordType
     {
         public const int RowHeader = 0;
-        public const int CellError = 3;
-        public const int CellBoolean = 4;
-        public const int CellReal = 5;
-        public const int CellString = 6;
         public const int FormulaString = 8;
         public const int FormulaNumber = 9;
         public const int FormulaBoolean = 10;
         public const int FormulaError = 11;
         public const int CellMetadata = 49;
-        public const int CalculationProperties = 157;
+        public const int CalculationProperties = XlsbFormulaCells.CalculationProperties;
         public const int BeginList = 343;
         public const int BeginListColumn = 347;
         public const int EndListColumn = 348;
@@ -559,21 +541,6 @@ internal static class XlsbFormulaRemover
         public const int ArrayFormula = 426;
         public const int SharedFormula = 427;
         public const int DataTable = 428;
-    }
-
-    /// <summary>BrtCalcProp: recalcID, fAutoRecalc, cCalcCount, xnumDelta, cUserThreadCount, flags.</summary>
-    private static class CalculationPropertiesLayout
-    {
-        public const int RecalcIdOffset = 0;
-        public const int AutoRecalcOffset = 4;
-        public const int FlagsOffset = 24;
-
-        /// <summary>
-        /// fFullCalcOnLoad (bit 0), fSomeUncalced (bit 4), and fNoDeps (bit 8): the binary
-        /// forms of .xlsx fullCalcOnLoad, calcCompleted="0", and forceFullCalc, confirmed by
-        /// saving Excel workbooks with each setting.
-        /// </summary>
-        public const ushort ForceRecalculationFlags = 0x0001 | 0x0010 | 0x0100;
     }
 
     /// <summary>BrtBeginList fixed-field offsets.</summary>

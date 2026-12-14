@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using XlClean.Core;
+using XlClean.Core.Extract;
 using XlClean.Update;
 
 internal delegate Task<FormulaRemovalBatchResult> FormulaRemovalConverter(
@@ -16,6 +17,11 @@ internal delegate Task<FormulaRemovalBatchResult> FormulaRemovalConverter(
 
 internal delegate Task<StyleCleanupBatchResult> StyleCleanupConverter(
     StyleCleanupRequest request,
+    IProgress<WorkbookProgress>? progress,
+    CancellationToken cancellationToken);
+
+internal delegate Task<SheetExtractionBatchResult> SheetExtractor(
+    SheetExtractionRequest request,
     IProgress<WorkbookProgress>? progress,
     CancellationToken cancellationToken);
 
@@ -42,6 +48,7 @@ internal static class CliApplication
         Commands:
           values   Replace formulas with their last saved cached values.
           styles   Remove unused cell styles and formats, and merge identical formats.
+          extract  Keep only the named worksheets; freeze formulas that read the rest.
           upgrade  Install the latest xlclean release over this executable.
 
         Options:
@@ -55,8 +62,8 @@ internal static class CliApplication
           command  The command that ran, or null when no valid command was given.
           files    One entry per attempted workbook, in request order: input, status
                    ("converted" or "failed"), output (the published path), failure
-                   (kind and message), changes (counts specific to the command,
-                   see its help; null for a failed workbook), warnings.
+                   (kind and message), changes (what the command changed, see its
+                   help; null for a failed workbook), warnings.
           summary  total, succeeded, failed, canceled.
           error    Set when the invocation itself failed (kind "usage" or
                    "unexpected"); files is then empty.
@@ -105,6 +112,71 @@ internal static class CliApplication
 
         Warnings: a workbook with macros lost custom styles a macro might apply by
         name; the cleaned workbook still exceeds Excel's format limit.
+
+        Run 'xlclean --help' for the output document and exit codes.
+
+        """;
+
+    private const string ExtractHelpText =
+        """
+        Keep only the named worksheets of each workbook. Formulas among the kept
+        sheets stay; a formula that reads a removed sheet, another workbook, or a
+        defined name that is removed is replaced by its last saved value.
+
+        Usage:
+          xlclean extract --output <directory> --sheet <name> [--sheet <name>]... <workbook>...
+
+        Options:
+          -o, --output <directory>  Required destination directory.
+          -s, --sheet <name>        Required worksheet to keep; repeat for more. Whole
+                                    name, case ignored. Kept sheets stay in workbook order.
+                                    Write a name that starts with '-' as --sheet=<name>.
+          -h, --help                Show this help.
+              --version             Show the version.
+          --                        Treat every later argument as a workbook path.
+
+        Input: .xlsx, .xlsm, and .xlsb workbooks; every workbook must have every
+        named sheet. Each output keeps its input format.
+
+        Frozen: a formula on a kept sheet that reads a removed sheet (also through a
+        3-D range spanning one, a table on one, or a defined name that reads one),
+        another workbook, or calls INDIRECT or another function that depends on the
+        set of sheets (SHEET, SHEETS, GET.CELL, GET.WORKBOOK, EVALUATE, TEXTREF,
+        GET.DOCUMENT, NAMES, GET.DEF), or that cannot be read; every data table, once
+        anything else is frozen; and every spill reference (A1#), once an array
+        formula is frozen.
+        Removed: the other sheets, defined names that read them, table formula
+        definitions that read them, links to other workbooks, pivot caches of this
+        workbook's ranges that no kept pivot table uses, the calculation chain,
+        unused shared strings, the sheet list in the document properties, the
+        thumbnail, and web-publish entries. When anything was removed or frozen,
+        Excel recalculates on open. Not cleaned: the VBA project, custom XML, rich
+        data, document properties, printer settings, unused styles, and pivot
+        caches of external data, OLAP cubes, consolidations, or scenarios. Before an
+        output is published, every kept cell is checked against the source, every
+        reference re-read, and every part, relationship, and defined name not removed
+        above is checked to remain.
+
+        changes: keptSheets and removedSheets (names in workbook order),
+          frozenFormulas, removedDefinedNames, removedExternalLinks,
+          removedTableFormulaDefinitions.
+
+        Failure kinds: invalid-input (a sheet is missing, or every kept sheet is
+          hidden), missing-cached-value, invalid-workbook, file-access, unexpected,
+          unsupported-workbook-content (a named sheet is not a worksheet; a
+          conditional format, data validation, chart, sparkline, form control,
+          linked picture, or pivot table on a kept sheet reads what is removed or a
+          spill reference to a frozen array; slicers, timelines, a Power Pivot data
+          model, or pivot tables outside the sheets; .xlsb custom views and records
+          this tool does not know).
+
+        Warnings: manual calculation mode; formulas frozen because they call
+        INDIRECT; conditional formats, data validations, or other formulas outside
+        the cells that call INDIRECT and were kept unchecked; hyperlinks to removed
+        sheets; a VBA project that may refer to removed sheets.
+
+        The tool does not calculate formulas. Recalculate and save workbooks in
+        Excel before use.
 
         Run 'xlclean --help' for the output document and exit codes.
 
@@ -232,6 +304,24 @@ internal static class CliApplication
             RunUpgradeAsync,
             cancellationToken);
 
+    internal static Task<int> RunAsync(
+        IReadOnlyList<string> arguments,
+        TextWriter standardOutput,
+        TextWriter standardError,
+        FormulaRemovalConverter converter,
+        StyleCleanupConverter styleCleaner,
+        UpgradeRunner upgrader,
+        CancellationToken cancellationToken) =>
+        RunAsync(
+            arguments,
+            standardOutput,
+            standardError,
+            converter,
+            styleCleaner,
+            SheetExtractionEngine.ExtractAsync,
+            upgrader,
+            cancellationToken);
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
@@ -242,6 +332,7 @@ internal static class CliApplication
         TextWriter standardError,
         FormulaRemovalConverter converter,
         StyleCleanupConverter styleCleaner,
+        SheetExtractor extractor,
         UpgradeRunner upgrader,
         CancellationToken cancellationToken)
     {
@@ -250,6 +341,7 @@ internal static class CliApplication
         ArgumentNullException.ThrowIfNull(standardError);
         ArgumentNullException.ThrowIfNull(converter);
         ArgumentNullException.ThrowIfNull(styleCleaner);
+        ArgumentNullException.ThrowIfNull(extractor);
         ArgumentNullException.ThrowIfNull(upgrader);
 
         CommandLineParseResult parseResult = CommandLineParser.Parse(arguments);
@@ -260,6 +352,7 @@ internal static class CliApplication
                 null => RootHelpText,
                 CliCommand.Values => ValuesHelpText,
                 CliCommand.Styles => StylesHelpText,
+                CliCommand.Extract => ExtractHelpText,
                 CliCommand.Upgrade => UpgradeHelpText,
                 _ => throw new UnreachableException(),
             };
@@ -318,6 +411,10 @@ internal static class CliApplication
                 CliCommand.Styles => RunStyles(
                     new StyleCleanupRequest(options.InputPaths, options.OutputDirectory),
                     styleCleaner,
+                    cancellationToken),
+                CliCommand.Extract => RunExtract(
+                    new SheetExtractionRequest(options.InputPaths, options.OutputDirectory, options.SheetNames),
+                    extractor,
                     cancellationToken),
                 _ => throw new UnreachableException(),
             };
@@ -491,6 +588,22 @@ internal static class CliApplication
             }
         };
 
+    private static Func<Task<IReadOnlyList<FileReport>>> RunExtract(
+        SheetExtractionRequest request,
+        SheetExtractor extractor,
+        CancellationToken cancellationToken) =>
+        async () =>
+        {
+            try
+            {
+                return ToReports(await extractor(request, null, cancellationToken).ConfigureAwait(false));
+            }
+            catch (SheetExtractionCanceledException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new CommandCanceledException(ToReports(exception.CompletedResult), exception);
+            }
+        };
+
     private static FileReport[] ToReports(FormulaRemovalBatchResult result) =>
         [.. result.Files.Select(file => new FileReport(
             file.InputPath,
@@ -523,6 +636,36 @@ internal static class CliApplication
                 }
                 : null,
             file.Warnings))];
+
+    private static FileReport[] ToReports(SheetExtractionBatchResult result) =>
+        [.. result.Files.Select(file => new FileReport(
+            file.InputPath,
+            file.OutputPath,
+            file.FailureKind,
+            file.ErrorMessage,
+            file.Changes is { } changes
+                ? writer =>
+                {
+                    WriteNames(writer, "keptSheets", changes.KeptSheets);
+                    WriteNames(writer, "removedSheets", changes.RemovedSheets);
+                    writer.WriteNumber("frozenFormulas", changes.FrozenFormulas);
+                    writer.WriteNumber("removedDefinedNames", changes.RemovedDefinedNames);
+                    writer.WriteNumber("removedExternalLinks", changes.RemovedExternalLinks);
+                    writer.WriteNumber("removedTableFormulaDefinitions", changes.RemovedTableFormulaDefinitions);
+                }
+                : null,
+            file.Warnings))];
+
+    private static void WriteNames(Utf8JsonWriter writer, string name, IReadOnlyList<string> values)
+    {
+        writer.WriteStartArray(name);
+        foreach (string value in values)
+        {
+            writer.WriteStringValue(value);
+        }
+
+        writer.WriteEndArray();
+    }
 
     private static void WriteBeforeAfter(Utf8JsonWriter writer, string name, int before, int after)
     {
