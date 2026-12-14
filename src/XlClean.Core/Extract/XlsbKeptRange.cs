@@ -125,14 +125,14 @@ internal static class XlsbKeptRange
     // state: BrtBeginSortState, BrtEndSortState, BrtBeginSortCond, BrtEndSortCond, and their 2010
     // forms. Conditional format: its rules, color scales, data bars, icon sets, thresholds,
     // colors, and BrtCFRuleExt. Excel 2010 conditional format: the same records in their 2010
-    // forms and BrtCFIcon. Sparkline groups: the groups, their sparklines, and their colors.
+    // forms, BrtCFIcon, and the rule's own format (BrtBeginDXFs, BrtDXF, BrtEndDXFs: 505-507). Sparkline groups: the groups, their sparklines, and their colors.
     private static readonly Dictionary<int, HashSet<int>> GroupMembers = new()
     {
         [XlsbExtractRecords.BeginAutoFilter] =
             [161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 1178, 1180, 530, 531, 532, 533, 1152, 1153],
         [XlsbExtractRecords.BeginSortState] = [530, 531, 532, 533, 1152, 1153],
         [XlsbExtractRecords.BeginConditionalFormatting] = [461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 564, 1146],
-        [XlsbExtractRecords.BeginConditionalFormatting14] = [1046, 1047, 1048, 1049, 1050, 1051, 1052, 1055, 1112, 1155, 1156, 1157, 1158],
+        [XlsbExtractRecords.BeginConditionalFormatting14] = [1046, 1047, 1048, 1049, 1050, 1051, 1052, 1055, 1112, 1155, 1156, 1157, 1158, 505, 506, 507],
         [XlsbExtractRecords.BeginSparklineGroups] = [1058, 1059, 1041, 1042, 1043, 1056, 1057, 1055],
     };
 
