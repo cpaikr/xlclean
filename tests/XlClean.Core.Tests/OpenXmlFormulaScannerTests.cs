@@ -193,6 +193,45 @@ public sealed class OpenXmlFormulaScannerTests
         Assert.AreEqual(expected, OpenXmlFormulaScanner.IsCellReference(word));
     }
 
+    [TestMethod]
+    [DataRow("SUM(_xlfn.ANCHORARRAY(A1))", true)]
+    [DataRow("ROWS(_xlfn.ANCHORARRAY(Keep!E1))", true)]
+    [DataRow("SUM(A1#)", true)]
+    [DataRow("SUM(Spill#)", true)]
+    [DataRow("SUM(A1:A3)", false)]
+    [DataRow("\"A1#\"", false)]
+    public void MarksTheSpillOperator(string formula, bool expected)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
+
+        AssertReadable(references);
+        Assert.AreEqual(expected, references.UsesSpill, formula);
+    }
+
+    [TestMethod]
+    [DataRow("!$A$1")]
+    [DataRow("SUM(!$A$1:$B$2)")]
+    [DataRow("!A:A")]
+    [DataRow("!$3:$4")]
+    [DataRow("OFFSET(!A1,0,1)")]
+    public void DefinedNameMayReadTheSheetItIsUsedOn(string formula)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula, definedName: true);
+
+        AssertReadable(references);
+        Assert.IsEmpty(references.Sheets, formula);
+        Assert.IsTrue(OpenXmlFormulaScanner.Scan(formula).IsUnreadable, formula);
+    }
+
+    [TestMethod]
+    [DataRow("!Rate")]
+    [DataRow("!")]
+    [DataRow("!A")]
+    public void DefinedNameReadsOnlyReferencesAfterABareSheetMark(string formula)
+    {
+        Assert.IsTrue(OpenXmlFormulaScanner.Scan(formula, definedName: true).IsUnreadable, formula);
+    }
+
     private static void AssertReadable(FormulaReferences references) =>
         Assert.IsFalse(references.IsUnreadable, "The formula should be readable.");
 }

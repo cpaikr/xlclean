@@ -75,19 +75,29 @@ internal static class OpenXmlPartXml
         return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
-    /// <summary>Writes a part loaded by <see cref="Load"/> back, with Excel's declaration.</summary>
+    /// <summary>
+    /// Writes a part loaded by <see cref="Load"/> back, with Excel's declaration and every node
+    /// outside the root, such as comments and processing instructions, where it was.
+    /// </summary>
     public static void Save(PackagePart part, XDocument document)
     {
-        XElement root = document.Root ?? throw new InvalidDataException($"Part '{part.Uri}' has no root element.");
+        _ = document.Root ?? throw new InvalidDataException($"Part '{part.Uri}' has no root element.");
         using Stream output = part.GetStream(FileMode.Create, FileAccess.Write);
+        IEnumerable<XNode> nodes = document.Nodes();
         if (document.Declaration is { } declaration)
         {
-            // A loaded document drops the whitespace after its declaration; Excel writes a line break.
+            // Excel writes a line break after the declaration. A loaded document keeps that
+            // whitespace only when a comment or processing instruction follows it, so it is
+            // written here and skipped there.
             WriteDeclaration(output, declaration.Version, declaration.Standalone, lineBreak: "\r\n");
+            nodes = nodes.SkipWhile(node => node is XText);
         }
 
         using XmlWriter writer = XmlWriter.Create(output, WriterSettings);
-        root.WriteTo(writer);
+        foreach (XNode node in nodes)
+        {
+            node.WriteTo(writer);
+        }
     }
 
     /// <summary>

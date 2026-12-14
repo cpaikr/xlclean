@@ -30,6 +30,7 @@ internal sealed class FormulaReferences
         IReadOnlyList<int> nameIndexes,
         bool readsExternalWorkbook,
         bool callsIndirect,
+        bool usesSpill,
         bool isUnreadable)
     {
         Sheets = sheets;
@@ -38,14 +39,15 @@ internal sealed class FormulaReferences
         NameIndexes = nameIndexes;
         ReadsExternalWorkbook = readsExternalWorkbook;
         CallsIndirect = callsIndirect;
+        UsesSpill = usesSpill;
         IsUnreadable = isUnreadable;
     }
 
     /// <summary>Gets the result for a formula that could not be fully read.</summary>
-    public static FormulaReferences Unreadable { get; } = new([], [], [], [], false, false, true);
+    public static FormulaReferences Unreadable { get; } = new([], [], [], [], false, false, false, true);
 
     /// <summary>Gets the result for a formula that reads nothing outside its own sheet.</summary>
-    public static FormulaReferences None { get; } = new([], [], [], [], false, false, false);
+    public static FormulaReferences None { get; } = new([], [], [], [], false, false, false, false);
 
     /// <summary>Gets the sheet prefixes of this workbook the formula reads.</summary>
     public IReadOnlyList<SheetSpan> Sheets { get; }
@@ -74,6 +76,12 @@ internal sealed class FormulaReferences
     public bool CallsIndirect { get; }
 
     /// <summary>
+    /// Gets a value indicating whether the formula uses the spill operator (<c>A1#</c>, stored as
+    /// <c>_xlfn.ANCHORARRAY</c>), which reads whatever range a dynamic-array formula spills.
+    /// </summary>
+    public bool UsesSpill { get; }
+
+    /// <summary>
     /// Gets a value indicating whether part of the formula could not be classified, so what it
     /// reads is unknown.
     /// </summary>
@@ -88,6 +96,7 @@ internal sealed class FormulaReferences
         private readonly List<int> nameIndexes = [];
         private bool readsExternalWorkbook;
         private bool callsIndirect;
+        private bool usesSpill;
 
         public void AddSheet(SheetSpan sheet) => sheets.Add(sheet);
 
@@ -101,8 +110,11 @@ internal sealed class FormulaReferences
 
         public void MarkIndirect() => callsIndirect = true;
 
+        public void MarkSpill() => usesSpill = true;
+
         public FormulaReferences Build() =>
-            sheets.Count == 0 && names.Count == 0 && tables.Count == 0 && nameIndexes.Count == 0 && !readsExternalWorkbook && !callsIndirect
+            sheets.Count == 0 && names.Count == 0 && tables.Count == 0 && nameIndexes.Count == 0 &&
+            !readsExternalWorkbook && !callsIndirect && !usesSpill
                 ? None
                 : new FormulaReferences(
                     sheets.AsReadOnly(),
@@ -111,6 +123,7 @@ internal sealed class FormulaReferences
                     nameIndexes.AsReadOnly(),
                     readsExternalWorkbook,
                     callsIndirect,
+                    usesSpill,
                     isUnreadable: false);
     }
 }

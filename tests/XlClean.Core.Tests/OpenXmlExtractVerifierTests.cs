@@ -44,7 +44,8 @@ public sealed class OpenXmlExtractVerifierTests
             .Strings("kept", "secret", "other")
             .Names(
                 """<definedName name="Fine">Keep2!$A$1</definedName><definedName name="Bad">Gone!$A$1</definedName>""" +
-                """<definedName name="Span">SUM(Keep:Keep2!$A$1)</definedName><definedName name="GoneRows">ROWS(GoneTable)</definedName>""")
+                """<definedName name="Span">SUM(Keep:Keep2!$A$1)</definedName><definedName name="GoneRows">ROWS(GoneTable)</definedName>""" +
+                """<definedName name="Spare">Keep2!$B$1</definedName>""")
             .Table(
                 "Keep",
                 $"""<table xmlns="{Main}" id="1" name="T" displayName="T" ref="A1:B2"><tableColumns count="2"><tableColumn id="1" name="A"><calculatedColumnFormula>Gone!A1</calculatedColumnFormula></tableColumn><tableColumn id="2" name="B"/></tableColumns></table>""")
@@ -260,9 +261,10 @@ public sealed class OpenXmlExtractVerifierTests
     [TestMethod]
     public void RejectsAChangedConditionalFormat()
     {
-        Edit(WorksheetUri(0), "Keep2!$A$1&gt;1", "Gone!$A$1&gt;1");
+        // Still reads only kept sheets, so only the comparison with the source can catch it.
+        Edit(WorksheetUri(0), "Keep2!$A$1&gt;1", "Keep2!$A$1&gt;2");
 
-        AssertRejected("Keep");
+        AssertRejected("Worksheet 'Keep' changed");
     }
 
     [TestMethod]
@@ -279,6 +281,142 @@ public sealed class OpenXmlExtractVerifierTests
         Edit(WorkbookUri, "<sheets>", """<bookViews><workbookView activeTab="5"/></bookViews><sheets>""");
 
         AssertRejected("active sheet");
+    }
+
+    [TestMethod]
+    public void RejectsALostPartTheExtractionDoesNotRemove()
+    {
+        using (Package package = Package.Open(output, FileMode.Open, FileAccess.ReadWrite))
+        {
+            PackagePart workbook = package.GetPart(new Uri(WorkbookUri, UriKind.Relative));
+            workbook.DeleteRelationship("rIdStyles");
+            package.DeletePart(new Uri("/xl/styles.xml", UriKind.Relative));
+        }
+
+        AssertRejected("Part '/xl/styles.xml' was removed");
+    }
+
+    [TestMethod]
+    public void RejectsALostRelationshipTheExtractionDoesNotRemove()
+    {
+        // An external target is no part, so only the relationship itself shows the loss.
+        string linkSource = Path.Combine(testDirectory, "Link.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<hyperlinks><hyperlink ref="A1" r:id="rIdWeb" display="web"/></hyperlinks>""")
+            .Sheet("Gone", string.Empty)
+            .Save(linkSource);
+        using (Package package = Package.Open(linkSource, FileMode.Open, FileAccess.ReadWrite))
+        {
+            package.GetPart(new Uri(WorksheetUri(0), UriKind.Relative)).CreateRelationship(
+                new Uri("https://example.com/", UriKind.Absolute), TargetMode.External, RelationshipNamespace + "/hyperlink", "rIdWeb");
+        }
+
+        string linkOutput = ExtractCopy(linkSource, "LinkOutput.xlsx", "Keep");
+        using (Package package = Package.Open(linkOutput, FileMode.Open, FileAccess.ReadWrite))
+        {
+            package.GetPart(new Uri(WorksheetUri(0), UriKind.Relative)).DeleteRelationship("rIdWeb");
+        }
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(linkSource, linkOutput, ["Keep"], CancellationToken.None));
+        StringAssert.Contains(exception.Message, "lost 'rIdWeb'");
+    }
+
+    [TestMethod]
+    public void RejectsARemovedNameThatReadsOnlyKeptSheets()
+    {
+        Edit(WorkbookUri, """<definedName name="Spare">Keep2!$B$1</definedName>""", string.Empty);
+
+        AssertRejected("Defined name 'Spare' was removed, but it reads only what the output keeps");
+    }
+
+    [TestMethod]
+    public void RejectsAKeptDataTableWhenOtherFormulasWereFrozen()
+    {
+        string tableSource = Path.Combine(testDirectory, "DataTable.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f>Gone!A1</f><v>5</v></c><c r="B1"><v>2</v></c></row>""" +
+                """<row r="2"><c r="B2"><v>1</v></c><c r="C2"><f t="dataTable" ref="C2:C3" dt2D="0" dtr="0" r1="B1"/><v>5</v></c></row>""" +
+                """<row r="3"><c r="B3"><v>2</v></c><c r="C3"><v>5</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>5</v></c></row>""")
+            .Save(tableSource);
+        string tableOutput = ExtractCopy(tableSource, "DataTableOutput.xlsx", "Keep");
+        string sheet = ReadPart(tableOutput, WorksheetUri(0));
+        Assert.Contains("""<c r="C2"><v>5</v></c>""", sheet);
+        ReplacePart(tableOutput, WorksheetUri(0), sheet.Replace(
+            """<c r="C2"><v>5</v></c>""",
+            """<c r="C2"><f t="dataTable" ref="C2:C3" dt2D="0" dtr="0" r1="B1"/><v>5</v></c>""",
+            StringComparison.Ordinal));
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(tableSource, tableOutput, ["Keep"], CancellationToken.None));
+        StringAssert.Contains(exception.Message, "keeps a data table, but other formulas were frozen");
+    }
+
+    [TestMethod]
+    public void RejectsAKeptSpillReferenceAfterAnArrayAnchorFroze()
+    {
+        string spillSource = Path.Combine(testDirectory, "Spill.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f t="array" ref="A1:A2">Gone!A1:A2</f><v>1</v></c><c r="E1"><f t="array" ref="E1:E2">_xlfn.SEQUENCE(2)</f><v>1</v></c>""" +
+                """<c r="F1"><f>SUM(_xlfn.ANCHORARRAY(E1))</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="E2"><v>2</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>""")
+            .Save(spillSource);
+        string spillOutput = ExtractCopy(spillSource, "SpillOutput.xlsx", "Keep");
+        string sheet = ReadPart(spillOutput, WorksheetUri(0));
+        Assert.Contains("""<c r="F1"><v>3</v></c>""", sheet);
+        ReplacePart(spillOutput, WorksheetUri(0), sheet.Replace(
+            """<c r="F1"><v>3</v></c>""",
+            """<c r="F1"><f>SUM(_xlfn.ANCHORARRAY(E1))</f><v>3</v></c>""",
+            StringComparison.Ordinal));
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(spillSource, spillOutput, ["Keep"], CancellationToken.None));
+        StringAssert.Contains(exception.Message, "uses the spill operator");
+    }
+
+    [TestMethod]
+    public void RejectsPivotCachesThatTradedPlaces()
+    {
+        string pivotSource = Path.Combine(testDirectory, "Pivots.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart("Keep", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", PivotTable("First", 1), "rIdPivot1")
+            .SheetPart("Keep", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable2.xml", PivotTable("Second", 2), "rIdPivot2")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition1.xml", PivotCache("Keep"), "rIdCache1")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition2.xml", PivotCache("Keep"), "rIdCache2")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/><pivotCache cacheId="2" r:id="rIdCache2"/></pivotCaches>""")
+            .Save(pivotSource);
+        LinkPivotTables(pivotSource);
+        string pivotOutput = ExtractCopy(pivotSource, "PivotsOutput.xlsx", "Keep");
+        string workbook = ReadPart(pivotOutput, WorkbookUri);
+        ReplacePart(pivotOutput, WorkbookUri, workbook
+            .Replace("cacheId=\"1\"", "cacheId=\"x\"", StringComparison.Ordinal)
+            .Replace("cacheId=\"2\"", "cacheId=\"1\"", StringComparison.Ordinal)
+            .Replace("cacheId=\"x\"", "cacheId=\"2\"", StringComparison.Ordinal));
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], CancellationToken.None));
+        StringAssert.Contains(exception.Message, "Pivot table");
+    }
+
+    private string ExtractCopy(string input, string name, params string[] sheets)
+    {
+        SheetExtractionFileResult result = SheetExtractionEngine
+            .ExtractAsync(new SheetExtractionRequest([input], Path.Combine(testDirectory, Path.GetFileNameWithoutExtension(name)), sheets))
+            .GetAwaiter()
+            .GetResult()
+            .Files
+            .Single();
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        string copy = Path.Combine(testDirectory, name);
+        File.Copy(result.OutputPath!, copy);
+        return copy;
     }
 
     private void Verify() =>

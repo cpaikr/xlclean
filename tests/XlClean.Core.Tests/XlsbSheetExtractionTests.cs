@@ -610,6 +610,154 @@ public sealed class XlsbSheetExtractionTests
         Assert.IsTrue(unchanged >= 1, $"{unchanged} unchanged sheets with an index");
     }
 
+    [TestMethod]
+    public async Task SpillReferencesFreezeWhenADynamicArrayAnchorFreezes()
+    {
+        // ExtractSpill: Keep!A1:A3 spills =Gone!A1:A3; C1, F1, G1, and SpillName use A1# or E1#.
+        string input = Copy("ExtractSpill.xlsb", testDirectory);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+
+        // A1:A3 (the anchor and its two PtgExp cells), C1, F1, G1, and H1 (=SUM(SpillName)).
+        Assert.AreEqual(7, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(1, result.Changes.RemovedDefinedNames);
+        Assert.AreEqual("_xlfn.ANCHORARRAY,_xlfn.SEQUENCE", string.Join(",", DefinedNames(result.OutputPath!)));
+        Dictionary<string, Biff12Record> cells = Cells(result.OutputPath!, "Keep");
+        foreach (string reference in new[] { "A1", "A2", "A3", "C1", "F1", "G1", "H1" })
+        {
+            Assert.IsFalse(XlsbFormulaCells.IsFormula(cells[reference].Type), reference);
+        }
+
+        foreach (string reference in new[] { "E1", "E2", "E3" })
+        {
+            Assert.IsTrue(XlsbFormulaCells.IsFormula(cells[reference].Type), reference);
+        }
+    }
+
+    [TestMethod]
+    public async Task SpillReferencesStayWhenNoAnchorFreezes()
+    {
+        string input = Copy("ExtractSpill.xlsb", testDirectory);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Gone", "Keep");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual(0, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(0, result.Changes.RemovedDefinedNames);
+    }
+
+    [TestMethod]
+    public async Task HyperlinkWithATargetIsNotAPlaceInThisWorkbook()
+    {
+        // Give Summary's hyperlinks to Data an external target: their locations are then places in it.
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        string summary = SheetUri(input, "Summary");
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(input, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            package.GetPart(new Uri(summary, UriKind.Relative)).CreateRelationship(
+                new Uri("file:///C:/Other.xlsx", UriKind.Absolute),
+                System.IO.Packaging.TargetMode.External,
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+                "rIdOther");
+        }
+
+        int edited = 0;
+        Edit(input, summary, records => records.Select(record =>
+        {
+            if (record.Type != XlsbExtractRecords.HLink ||
+                !XlsbExtractRecords.Hyperlink(record).Location.Contains("Data", StringComparison.OrdinalIgnoreCase))
+            {
+                return record;
+            }
+
+            // rfx (16), then relId: Excel writes an empty string (cch 0), which becomes "rIdOther".
+            Assert.AreEqual(0u, BinaryPrimitives.ReadUInt32LittleEndian(record.Data.AsSpan(16)));
+            byte[] relationshipId = [.. BitConverter.GetBytes(8), .. "rIdOther"u8.ToArray().SelectMany(letter => new[] { letter, (byte)0 })];
+            edited++;
+            return new Biff12Record(record.Type, [.. record.Data.AsSpan(0, 16), .. relationshipId, .. record.Data.AsSpan(20)]);
+        }));
+        Assert.IsTrue(edited > 0);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Summary", "Calc");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual(SheetExtractionEngine.IndirectWarning(15), string.Join("|", result.Warnings));
+    }
+
+    [TestMethod]
+    public async Task CalculatedFieldInAKeptPivotCacheFailsTheFile()
+    {
+        // BrtBeginPCDField of the calculated field "Amount" as Excel 16 wrote it: fLoadFmla is
+        // bit 8 (00 01), not bit 6. Calc's pivot table uses this cache.
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        byte[] amount = Hex(
+            "00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 06 00 00 00 41 00 6D 00 6F 00 75 00 6E 00 74 00" +
+            "0D 00 00 00 18 1D 00 00 00 00 18 1D 01 00 00 00 05 00 00 00 00");
+        string cache = PivotCacheOf(input, "Calc");
+        Edit(input, cache, records =>
+        {
+            records.Insert(records.FindIndex(record => record.Type == XlsbExtractRecords.BeginPcdField), new Biff12Record(XlsbExtractRecords.BeginPcdField, amount));
+            return records;
+        });
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "calculated fields", "Summary", "Calc");
+    }
+
+    [TestMethod]
+    public async Task UnusedPivotCacheIsKeptUnlessItsSourceIsInTheWorkbook()
+    {
+        // Data's pivot table goes with Data; its cache, made an external-data source, stays.
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        string cache = PivotCacheOf(input, "Data");
+        Edit(input, cache, records => records.Select(record => record.Type == XlsbExtractRecords.BeginPcdSource
+            ? new Biff12Record(record.Type, [1, 0, 0, 0, .. record.Data.AsSpan(4)])
+            : record));
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Summary", "Calc");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.IsTrue(PartExists(result.OutputPath!, cache));
+        Assert.AreEqual(2, Records(result.OutputPath!, WorkbookUri).Count(record => record.Type == XlsbExtractRecords.BeginPivotCacheId));
+    }
+
+    [TestMethod]
+    public async Task TablesSharingAnIdentifierAreAnInvalidWorkbook()
+    {
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        uint first = Records(input, "/xl/tables/table1.bin").Single(record => record.Type == XlsbExtractRecords.BeginList).ReadUInt32(20);
+        Edit(input, "/xl/tables/table2.bin", records => records.Select(record =>
+        {
+            if (record.Type == XlsbExtractRecords.BeginList)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(record.Data.AsSpan(20), first);
+            }
+
+            return record;
+        }));
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.InvalidWorkbook, "share an identifier", "Summary", "Calc");
+    }
+
+    [TestMethod]
+    public void ListValidationItemsHoldNoReferences()
+    {
+        // BrtDValList (2.4.358) holds string constants only; Excel 16 writes a literal list as a
+        // PtgStr in BrtDVal instead.
+        Assert.AreEqual(XlsbSheetRecordRole.FormulaFree, XlsbExtractRecords.SheetRole(XlsbExtractRecords.DataValidationList));
+    }
+
+    private static string PivotCacheOf(string path, string sheet)
+    {
+        string sheetUri = SheetUri(path, sheet);
+        using System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        System.IO.Packaging.PackagePart pivotTable = XlsbPackage
+            .GetRelatedParts(package.GetPart(new Uri(sheetUri, UriKind.Relative)), XlsbExtractWorkbook.PivotTableRelationship)
+            .Single();
+        return XlsbPackage.GetRelatedParts(pivotTable, XlsbExtractWorkbook.PivotCacheDefinitionRelationship).Single().Uri.OriginalString;
+    }
+
     private static byte[] Hex(string hex) => Convert.FromHexString(hex.Replace(" ", string.Empty, StringComparison.Ordinal));
 
     private static (byte[] Bytes, int Indexes) SheetPart(string path, string sheet)

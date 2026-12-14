@@ -21,9 +21,11 @@ using XlClean.Core.Styles;
 /// <para>
 /// Locations outside the cells, table formula definitions, and every kept sheet's shared formulas
 /// are judged before the first part changes, because some decisions need the whole workbook: a
-/// data table is frozen when anything else is. A formula to freeze that has no saved value is
-/// found while its sheet is written. Either way a failed file publishes nothing, because the
-/// staged copy is deleted.
+/// data table is frozen when anything else is, and every use of the spill operator is frozen when
+/// a dynamic-array anchor is. Pass 1 then runs again with that rule, which only adds frozen
+/// formulas, so a second run settles it. A formula to freeze that has no saved value is found
+/// while its sheet is written. Either way a failed file publishes nothing, because the staged
+/// copy is deleted.
 /// </para>
 /// </remarks>
 internal static class OpenXmlSheetExtractor
@@ -52,25 +54,30 @@ internal static class OpenXmlSheetExtractor
         using Package package = Package.Open(file.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         HashSet<Uri> reachableBefore = OpenXmlExtractWorkbook.ReachableParts(package);
         OpenXmlExtractWorkbook workbook = OpenXmlExtractWorkbook.Read(package);
-        RejectUnsupportedParts(package, workbook.WorkbookPart);
+        RejectUnsupportedParts(package, workbook);
 
         SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
         HashSet<int> kept = [.. selection.Kept];
         ExtractTaintModel model = workbook.CreateModel(selection.Removed);
 
-        (int hyperlinksToRemovedSheets, int indirectLocations) =
-            CheckLocations(package, workbook, model, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
-
         PackagePart? sharedStrings = OpenXmlStyleReader
             .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
             .SingleOrDefault();
         HashSet<int> usedStrings = [];
-        Dictionary<int, SheetPlan> plans = [];
         long stringReferences = 0;
-        foreach (int sheet in selection.Kept)
+        Dictionary<int, SheetPlan> plans = ReadSheets(workbook, selection, model, usedStrings, ref stringReferences, cancellationToken);
+
+        // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
+        if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            plans.Add(sheet, ReadSheet(workbook.Sheets[sheet], model, usedStrings, ref stringReferences, cancellationToken));
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true);
+            usedStrings.Clear();
+            stringReferences = 0;
+            plans = ReadSheets(workbook, selection, model, usedStrings, ref stringReferences, cancellationToken);
         }
+
+        (int hyperlinksToRemovedSheets, int indirectLocations) =
+            CheckLocations(package, workbook, model, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
 
         TableRewrite[] tableRewrites = [.. workbook.Tables
             .Where(table => kept.Contains(table.Sheet))
@@ -165,8 +172,9 @@ internal static class OpenXmlSheetExtractor
             indirectLocations);
     }
 
-    private static void RejectUnsupportedParts(Package package, PackagePart workbookPart)
+    private static void RejectUnsupportedParts(Package package, OpenXmlExtractWorkbook workbook)
     {
+        PackagePart workbookPart = workbook.WorkbookPart;
         if (package.GetParts().Any(part => UnsupportedContentTypes.Contains(part.ContentType)))
         {
             throw ExtractFailureException.Unsupported(
@@ -184,6 +192,15 @@ internal static class OpenXmlSheetExtractor
         {
             throw ExtractFailureException.Unsupported(
                 "The workbook has shared-workbook revision history, which refers to sheets in a form this tool does not rewrite.");
+        }
+
+        // A non-worksheet pivot table ([MS-XLSX] CT_PivotTableReference) belongs to the workbook,
+        // not to a sheet, so the sheet-rooted scan would not see the cache it uses.
+        if (workbookPart.GetRelationshipsByType(OpenXmlExtractWorkbook.PivotTableRelationship).Any() ||
+            workbook.Document.Root!.Descendants(OpenXmlExtractWorkbook.X15 + "pivotTableReference").Any())
+        {
+            throw ExtractFailureException.Unsupported(
+                "The workbook owns pivot tables outside its sheets, which use pivot caches in a form this tool does not rewrite.");
         }
     }
 
@@ -228,6 +245,23 @@ internal static class OpenXmlSheetExtractor
         return (hyperlinks, indirect);
     }
 
+    private static Dictionary<int, SheetPlan> ReadSheets(
+        OpenXmlExtractWorkbook workbook,
+        SheetSelection selection,
+        ExtractTaintModel model,
+        HashSet<int> usedStrings,
+        ref long stringReferences,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<int, SheetPlan> plans = [];
+        foreach (int sheet in selection.Kept)
+        {
+            plans.Add(sheet, ReadSheet(workbook.Sheets[sheet], model, usedStrings, ref stringReferences, cancellationToken));
+        }
+
+        return plans;
+    }
+
     private static SheetPlan ReadSheet(
         OpenXmlSheet sheet,
         ExtractTaintModel model,
@@ -249,6 +283,7 @@ internal static class OpenXmlSheetExtractor
 
         long cells = 0;
         bool freezesAny = false;
+        bool freezesArrayAnchor = false;
         while (!reader.EOF)
         {
             if (!IsCell(reader))
@@ -292,9 +327,12 @@ internal static class OpenXmlSheetExtractor
                 case "dataTable":
                     break;
 
-                // Only whether anything freezes is needed here; pass 2 judges each cell again.
+                // Only whether anything freezes, and whether an array anchor does, is needed here;
+                // pass 2 judges each cell again.
                 default:
-                    freezesAny = freezesAny || model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position).Freezes;
+                    bool freezes = model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position).Freezes;
+                    freezesAny |= freezes;
+                    freezesArrayAnchor |= freezes && (string?)formula.Attribute("t") == "array";
                     break;
             }
         }
@@ -314,7 +352,7 @@ internal static class OpenXmlSheetExtractor
             frozenGroups.Add(group, new FormulaTaint(Tainted: true, CallsIndirect: false));
         }
 
-        return new SheetPlan(frozenGroups, freezesAny || frozenGroups.Count > 0);
+        return new SheetPlan(frozenGroups, freezesAny || frozenGroups.Count > 0, freezesArrayAnchor);
     }
 
     private static (int Frozen, int Indirect) RewriteSheet(
@@ -562,6 +600,8 @@ internal static class OpenXmlSheetExtractor
         return (removedNames, removedExternalLinks);
     }
 
+    // Only a cache whose source is a range, table, or name of this workbook goes; see
+    // OpenXmlFormulaLocations.HasWorkbookSource.
     private static void RemoveUnusedPivotCaches(PackagePart workbookPart, XElement root, IReadOnlySet<Uri> usedPivotCaches)
     {
         XName relationshipId = OpenXmlExtractWorkbook.Relationships + "id";
@@ -577,7 +617,9 @@ internal static class OpenXmlSheetExtractor
 
             PackageRelationship relationship = workbookPart.GetRelationship(id);
             Uri target = PackUriHelper.ResolvePartUri(workbookPart.Uri, relationship.TargetUri);
-            if (usedPivotCaches.Contains(target))
+            if (usedPivotCaches.Contains(target) ||
+                !workbookPart.Package.PartExists(target) ||
+                !OpenXmlFormulaLocations.HasWorkbookSource(workbookPart.Package.GetPart(target)))
             {
                 continue;
             }
@@ -734,7 +776,8 @@ internal static class OpenXmlSheetExtractor
     /// <summary>What pass 1 learned about one kept worksheet.</summary>
     /// <param name="FrozenSharedGroups">Shared-formula groups whose every cell is frozen, by group index.</param>
     /// <param name="FreezesAny">Whether any cell formula other than a data table is frozen.</param>
-    private sealed record SheetPlan(IReadOnlyDictionary<string, FormulaTaint> FrozenSharedGroups, bool FreezesAny);
+    /// <param name="FreezesArrayAnchor">Whether an array or dynamic-array formula is frozen.</param>
+    private sealed record SheetPlan(IReadOnlyDictionary<string, FormulaTaint> FrozenSharedGroups, bool FreezesAny, bool FreezesArrayAnchor);
 
     /// <summary>A kept table part, loaded, with its tainted formula definitions already removed.</summary>
     private sealed record TableRewrite(PackagePart Part, XDocument Document, int Removed);

@@ -25,8 +25,10 @@ Offer it only as an explicit alternative and name the engine in the report.
 If the formulas without results sit only in rows or sheets the user wants
 kept as formulas anyway, `--start-row` or `--exclude` can move them out of
 scope. That changes what is converted, so confirm it matches the request.
-For `extract`, keeping the sheet the formula reads also keeps the formula,
-but changes what is shared.
+For `extract`, keeping the sheet the formula reads also keeps the formula
+when that sheet was the only reason to freeze it, but changes what is
+shared. A formula frozen for `INDIRECT`, a sheet-set function, an unreadable
+form, or a spill reference to a frozen array still freezes.
 
 ## `formula-range-crosses-boundary` (values)
 

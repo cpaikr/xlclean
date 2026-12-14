@@ -66,6 +66,7 @@ internal static class XlsbExtractRecords
     public const int CellMeta = 49;
     public const int ValueMeta = 50;
     public const int DataValidation = 64;
+    public const int DataValidationList = 681;
     public const int BundleSheet = 156;
     public const int CalcProp = XlsbFormulaCells.CalculationProperties;
     public const int BookView = 158;
@@ -127,7 +128,10 @@ internal static class XlsbExtractRecords
     // formatting info, differential formats, protection, phonetic info, drawing and legacy
     // drawing links, table part links, tab color, background picture, sheet calc properties,
     // ignored errors, and the record-group ends of conditional formats, data validations, and
-    // sparklines. AutoFilter and sort records name only cells of the sheet.
+    // sparklines. AutoFilter and sort records name only cells of the sheet. BrtDValList (2.4.358)
+    // holds a list validation's items as one string whose grammar has only string constants, no
+    // references (spec only: Excel 16 writes a literal list as a PtgStr formula in BrtDVal, and a
+    // list over 255 characters as _xlfn._LONGTEXT, never this record).
     private static readonly HashSet<int> SheetFormulaFree =
     [
         0, 1, 2, 3, 4, 5, 6, 62, CellMeta, 50, 1024,
@@ -138,7 +142,7 @@ internal static class XlsbExtractRecords
         161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 1178, 1180,
         530, 531, 532, 533, 1152, 1153, 648, 649, 650, 1105, 1169, 1170,
         461, 462, 464, 465, 466, 467, 468, 469, 470, 1047, 1049, 1135, 1136, 1146, 1155, 1156, 1158,
-        573, 574, 1154, 1042, 1056, 1057, 1058, 1059,
+        573, 574, 1154, 1042, 1056, 1057, 1058, 1059, DataValidationList,
     ];
 
     // The table part grammar (2.1.7.51) without query-table and XML-map records.
@@ -412,15 +416,19 @@ internal static class XlsbExtractRecords
     }
 
     /// <summary>BrtHLink (2.4.693): rfx 16, relId (nullable), location, tooltip, display.</summary>
-    /// <returns>The location: a reference or defined name in this workbook; empty for none.</returns>
-    public static string HyperlinkLocation(Biff12Record record)
+    /// <returns>
+    /// The relationship id of the target, null or empty for none, and the location: with a target,
+    /// a place in that target; without one, a reference or defined name in this workbook; empty
+    /// for none.
+    /// </returns>
+    public static (string? RelationshipId, string Location) Hyperlink(Biff12Record record)
     {
-        _ = record.ReadWideString(16, out int offset);
+        string? relationshipId = record.ReadWideString(16, out int offset);
         string location = record.ReadWideString(offset, out offset) ?? string.Empty;
         _ = record.ReadWideString(offset, out offset);
         _ = record.ReadWideString(offset, out offset);
         RequireEnd(record, offset);
-        return location;
+        return (relationshipId, location);
     }
 
     private static XlsbFormulaSpan RequireEnd(Biff12Record record, XlsbFormulaSpan span)

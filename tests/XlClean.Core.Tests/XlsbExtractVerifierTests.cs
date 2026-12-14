@@ -290,6 +290,117 @@ public sealed class XlsbExtractVerifierTests
         AssertFails(source, output, changes with { FrozenFormulas = changes.FrozenFormulas - 1 }, "spans removed sheet 'Middle'");
     }
 
+    [TestMethod]
+    public void KeptDataTableFailsWhenOtherFormulasWereFrozen()
+    {
+        // With every sheet kept only Summary's INDIRECT cells and Calc's data table freeze. Put
+        // Calc back as it was, binary index included: the data table stays beside frozen cells.
+        string[] everySheet = ["Data", "Summary", "Calc", "Middle", "Last"];
+        (string source, string output, SheetExtractionChanges changes) = Extract(everySheet);
+        string calc = SheetUri(source, "Calc");
+        (string indexUri, Uri target, string contentType, string id, byte[] index) = BinaryIndex(source, calc);
+        using (System.IO.Packaging.Package sourcePackage = System.IO.Packaging.Package.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(output, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            using (Stream from = sourcePackage.GetPart(new Uri(calc, UriKind.Relative)).GetStream(FileMode.Open, FileAccess.Read))
+            using (Stream to = package.GetPart(new Uri(calc, UriKind.Relative)).GetStream(FileMode.Create, FileAccess.Write))
+            {
+                from.CopyTo(to);
+            }
+
+            using (Stream stream = package.CreatePart(new Uri(indexUri, UriKind.Relative), contentType).GetStream(FileMode.Create, FileAccess.Write))
+            {
+                stream.Write(index);
+            }
+
+            package.GetPart(new Uri(calc, UriKind.Relative)).CreateRelationship(target, System.IO.Packaging.TargetMode.Internal, XlsbSheetExtractor.BinaryIndexRelationship, id);
+        }
+
+        AssertFails(source, output, changes with { FrozenFormulas = changes.FrozenFormulas - 1 }, "keeps a data table, but other formulas were frozen");
+    }
+
+    [TestMethod]
+    public void KeptSpillReferenceFailsWhenAnArrayAnchorFroze()
+    {
+        // ExtractSpill without Gone freezes the A1:A3 anchor and F1's =SUM(E1#); put F1 back.
+        string source = Copy("ExtractSpill.xlsb", testDirectory);
+        string[] keep = ["Keep"];
+        (string output, SheetExtractionChanges changes) = Extract(source, keep);
+        Biff12Record original = Cells(source, "Keep")["F1"];
+        Edit(output, SheetUri(output, "Keep"), records =>
+        {
+            records[CellIndex(records, "F1")] = original;
+            return records;
+        });
+
+        AssertFails(source, output, changes with { FrozenFormulas = changes.FrozenFormulas - 1 }, "uses the spill operator");
+    }
+
+    [TestMethod]
+    public void RemovedNameThatReadsOnlyKeptSheetsFails()
+    {
+        // A macro name with no formula reads nothing, so the extraction keeps it.
+        string source = Copy("ExtractMain.xlsb", testDirectory);
+        byte[] name = [.. Convert.FromHexString("0A00000000FFFFFFFF05000000"), .. "Macro"u8.ToArray().SelectMany(letter => new[] { letter, (byte)0 }),
+            .. Convert.FromHexString("0000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")];
+        Edit(source, WorkbookUri, records =>
+        {
+            records.Insert(records.FindLastIndex(record => record.Type == XlsbExtractRecords.Name) + 1, new Biff12Record(XlsbExtractRecords.Name, name));
+            return records;
+        });
+        (string output, SheetExtractionChanges changes) = Extract(source, SummaryAndCalc);
+        Edit(output, WorkbookUri, records => records.Where(record => record.Type != XlsbExtractRecords.Name || !record.Data.AsSpan().SequenceEqual(name)));
+
+        AssertFails(source, output, changes with { RemovedDefinedNames = changes.RemovedDefinedNames + 1 }, "Defined name 'Macro' was removed");
+    }
+
+    [TestMethod]
+    public void LostRelationshipFails()
+    {
+        // The styles part stays, unreachable; the workbook's relationship to it is what went.
+        (string source, string output, SheetExtractionChanges changes) = Extract(SummaryAndCalc);
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(output, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            System.IO.Packaging.PackagePart workbook = package.GetPart(new Uri(WorkbookUri, UriKind.Relative));
+            workbook.DeleteRelationship(workbook.GetRelationshipsByType("http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles").Single().Id);
+            package.DeletePart(new Uri("/xl/styles.bin", UriKind.Relative));
+        }
+
+        AssertFails(source, output, changes, "Part '/xl/styles.bin' was removed");
+    }
+
+    [TestMethod]
+    public void PivotCachesThatTradedPlacesFail()
+    {
+        // Data's and Calc's pivot tables each keep their cache; swap the ids the workbook lists.
+        string[] sheets = ["Data", "Summary", "Calc"];
+        (string source, string output, SheetExtractionChanges changes) = Extract(sheets);
+        Edit(output, WorkbookUri, records =>
+        {
+            Biff12Record[] ids = [.. records.Where(record => record.Type == XlsbExtractRecords.BeginPivotCacheId)];
+            Assert.HasCount(2, ids);
+            uint first = ids[0].ReadUInt32(0);
+            BinaryPrimitives.WriteUInt32LittleEndian(ids[0].Data, ids[1].ReadUInt32(0));
+            BinaryPrimitives.WriteUInt32LittleEndian(ids[1].Data, first);
+            return records;
+        });
+
+        AssertFails(source, output, changes, "now names another cache than in the source");
+    }
+
+    [TestMethod]
+    public void CellThatOwnsARangeButSharesAnotherCellsFormulaFailsTheStructureCheck()
+    {
+        // Widen B1's range over column C and point C1, which owns C1:C10, at B1.
+        List<Biff12Record> records = FormulaSheet();
+        int b1 = CellIndex(records, "B1");
+        int c1 = CellIndex(records, "C1");
+        BinaryPrimitives.WriteUInt32LittleEndian(records[b1 + 1].Data.AsSpan(12), 2);
+        records[c1] = new Biff12Record(records[b1].Type, [.. records[c1].Data.AsSpan(0, 4), .. records[b1].Data.AsSpan(4)]);
+
+        AssertStructure(records, "owns a shared or array formula");
+    }
+
     private static void AssertFails(string source, string output, SheetExtractionChanges changes, string message)
     {
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(

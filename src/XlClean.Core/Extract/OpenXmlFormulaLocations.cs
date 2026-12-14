@@ -43,7 +43,8 @@ internal sealed record FormulaLocationScan(IReadOnlyList<FormulaLocation> Locati
 /// chart drawings, shape text links, linked-picture (camera) ranges, and internal hyperlinks; in
 /// charts, series and label formulas, data-label ranges, and pivot-chart sources; in chartEx,
 /// data formulas; in control properties and legacy VML, form-control links and linked-picture
-/// formulas; for kept pivot tables, the cache source.
+/// formulas; for kept pivot tables, the cache source. A hyperlink location counts only when the
+/// hyperlink has no external target: with one, the location is a place in that target.
 /// </para>
 /// <para>
 /// Pivot cache calculated fields and items name fields, not cells, so they are not read.
@@ -285,7 +286,8 @@ internal static class OpenXmlFormulaLocations
                     case "oleObject" when reader.GetAttribute("link") is { Length: > 0 } link:
                         add(FormulaLocationKind.Content, "linked object", link);
                         break;
-                    case "hyperlink" when reader.GetAttribute("location") is { Length: > 0 } location:
+                    case "hyperlink" when reader.GetAttribute("location") is { Length: > 0 } location &&
+                        !HasExternalTarget(part, reader.GetAttribute("id", OpenXmlExtractWorkbook.RelationshipNamespace)):
                         add(FormulaLocationKind.Hyperlink, "hyperlink", location);
                         break;
                     case "dataRef":
@@ -317,6 +319,34 @@ internal static class OpenXmlFormulaLocations
                 reader.Read();
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a relationship id names an external target of <paramref name="part"/>, as a
+    /// hyperlink to another file or a web page does.
+    /// </summary>
+    internal static bool HasExternalTarget(PackagePart part, string? relationshipId) =>
+        relationshipId is { Length: > 0 } &&
+        part.RelationshipExists(relationshipId) &&
+        part.GetRelationship(relationshipId).TargetMode == TargetMode.External;
+
+    /// <summary>
+    /// Whether a pivot cache's source is a worksheet range, table, or defined name of this
+    /// workbook, so that, unused, it can be deleted. Caches of external data, OLAP cubes (which
+    /// cube functions may use without a pivot table), consolidations, and scenarios are kept.
+    /// </summary>
+    internal static bool HasWorkbookSource(PackagePart cache)
+    {
+        XElement? source = CacheSource(cache);
+        if (source is null || (string?)source.Attribute("type") != "worksheet")
+        {
+            return false;
+        }
+
+        XElement[] ranges = [.. source.Elements(XName.Get("worksheetSource", MainNamespace))];
+        return ranges.Length == 1 &&
+            ranges[0].Attribute(OpenXmlExtractWorkbook.Relationships + "id") is null &&
+            (ranges[0].Attribute("sheet") is not null || ranges[0].Attribute("name") is not null);
     }
 
     private static string DescribeFormula(List<string> ancestors)
@@ -426,15 +456,21 @@ internal static class OpenXmlFormulaLocations
         {
             using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
             using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
-            while (reader.Read())
+            reader.Read();
+            while (!reader.EOF)
             {
                 if (reader.NodeType == XmlNodeType.Element &&
                     reader.NamespaceURI == VmlExcelNamespace &&
                     VmlFormulaElements.Contains(reader.LocalName))
                 {
+                    // Reading the content leaves the reader on the node after the element, which
+                    // may be the next formula element, so it is not read past.
                     string element = reader.LocalName;
                     add(element, reader.ReadElementContentAsString());
+                    continue;
                 }
+
+                reader.Read();
             }
         }
         catch (XmlException)

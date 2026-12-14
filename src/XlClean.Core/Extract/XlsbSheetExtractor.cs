@@ -31,9 +31,10 @@ using System.IO.Packaging;
 /// </para>
 /// <para>
 /// Every kept sheet, table, and non-cell location is read and judged before the first part
-/// changes, so no decision depends on a part already rewritten. Some malformed structures, such
-/// as a shared-string index past the table or an Xti that names no sheet, surface only while
-/// writing; the file then fails and its staged copy is discarded.
+/// changes, so no decision depends on a part already rewritten. When an array formula freezes,
+/// the sheets are read again with every use of the spill operator tainted, as in .xlsx. Some
+/// malformed structures, such as a shared-string index past the table or an Xti that names no
+/// sheet, surface only while writing; the file then fails and its staged copy is discarded.
 /// </para>
 /// </remarks>
 internal static class XlsbSheetExtractor
@@ -57,16 +58,22 @@ internal static class XlsbSheetExtractor
         SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
         HashSet<int> kept = [.. selection.Kept];
         ExtractTaintModel model = workbook.CreateModel(selection.Removed);
-        NameRenumbering names = new(workbook, model);
-
         List<FormulaLocation> locations = [];
         HashSet<uint> usedStrings = [];
         long stringReferences = 0;
-        Dictionary<int, SheetPlan> plans = [];
-        foreach (int sheet in selection.Kept)
+        Dictionary<int, SheetPlan> plans = ReadSheets(workbook, selection, model, locations, usedStrings, ref stringReferences, cancellationToken);
+
+        // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
+        if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            plans.Add(sheet, ReadSheet(workbook, workbook.Sheets[sheet], model, locations, usedStrings, ref stringReferences, cancellationToken));
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true);
+            locations.Clear();
+            usedStrings.Clear();
+            stringReferences = 0;
+            plans = ReadSheets(workbook, selection, model, locations, usedStrings, ref stringReferences, cancellationToken);
         }
+
+        NameRenumbering names = new(workbook, model);
 
         XlsbTable[] keptTables = [.. workbook.Tables.Where(table => kept.Contains(table.Sheet))];
         int frozenTableFormulas = 0;
@@ -75,7 +82,8 @@ internal static class XlsbSheetExtractor
             frozenTableFormulas += ReadTable(workbook, table, model, cancellationToken);
         }
 
-        HashSet<uint> usedPivotCaches = ScanPivotTables(workbook, model, selection.Kept, locations, cancellationToken);
+        HashSet<uint> keptPivotCaches = ScanPivotTables(workbook, model, selection.Kept, locations, cancellationToken);
+        keptPivotCaches.UnionWith(CachesWithoutWorkbookSource(workbook, cancellationToken));
         locations.AddRange(OpenXmlFormulaLocations
             .Scan(package, selection.Kept.Select(sheet => (sheet, workbook.Sheets[sheet].Part!)), model, cancellationToken)
             .Locations);
@@ -141,7 +149,7 @@ internal static class XlsbSheetExtractor
             workbook.Names.Where((_, index) => model.IsNameTainted(index)).Any() ||
             workbook.SupportingLinks.Any(link => link.Kind == XlsbSupportingLinkKind.ExternalWorkbook);
         (int removedNames, int removedExternalLinks) = RewriteWorkbookPart(
-            workbook, model, selection, names, usedPivotCaches, requestFullCalculation, cancellationToken);
+            workbook, model, selection, names, keptPivotCaches, requestFullCalculation, cancellationToken);
         if (requestFullCalculation)
         {
             foreach (string type in new[]
@@ -264,6 +272,50 @@ internal static class XlsbSheetExtractor
         return (hyperlinks, indirect);
     }
 
+    private static Dictionary<int, SheetPlan> ReadSheets(
+        XlsbExtractWorkbook workbook,
+        SheetSelection selection,
+        ExtractTaintModel model,
+        List<FormulaLocation> locations,
+        HashSet<uint> usedStrings,
+        ref long stringReferences,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<int, SheetPlan> plans = [];
+        foreach (int sheet in selection.Kept)
+        {
+            plans.Add(sheet, ReadSheet(workbook, workbook.Sheets[sheet], model, locations, usedStrings, ref stringReferences, cancellationToken));
+        }
+
+        return plans;
+    }
+
+    // The ids of pivot caches that stay even when no kept pivot table uses them: every cache whose
+    // source is not a range, table, or name of this workbook (XlsbPivotTables.HasWorkbookSource).
+    private static IEnumerable<uint> CachesWithoutWorkbookSource(XlsbExtractWorkbook workbook, CancellationToken cancellationToken)
+    {
+        PackagePart workbookPart = workbook.WorkbookPart;
+        foreach (Biff12Record record in workbook.Records.Where(record => record.Type == XlsbExtractRecords.BeginPivotCacheId))
+        {
+            // BrtBeginPivotCacheID (2.4.169): idSx (4), RelID.
+            uint id = record.ReadUInt32(0);
+            if (record.ReadWideString(4, out _) is not { } relationshipId ||
+                !workbookPart.RelationshipExists(relationshipId) ||
+                workbookPart.GetRelationship(relationshipId) is not { TargetMode: TargetMode.Internal } relationship)
+            {
+                yield return id;
+                continue;
+            }
+
+            Uri target = PackUriHelper.ResolvePartUri(workbookPart.Uri, relationship.TargetUri);
+            if (!workbookPart.Package.PartExists(target) ||
+                !XlsbPivotTables.HasWorkbookSource(workbookPart.Package.GetPart(target), cancellationToken))
+            {
+                yield return id;
+            }
+        }
+    }
+
     private static SheetPlan ReadSheet(
         XlsbExtractWorkbook workbook,
         XlsbSheet sheet,
@@ -359,6 +411,8 @@ internal static class XlsbSheetExtractor
                             throw new InvalidDataException($"{part} defines two shared or array formulas at one cell.");
                         }
 
+                        plan.FreezesArrayAnchor |= taint.Freezes && record.Type == XlsbExtractRecords.ArrayFormula;
+
                         break;
                     }
 
@@ -382,7 +436,9 @@ internal static class XlsbSheetExtractor
                     break;
 
                 case XlsbSheetRecordRole.Hyperlink:
-                    if (XlsbExtractRecords.HyperlinkLocation(record) is { Length: > 0 } location)
+                    // With a target, the location is a place in that target, not in this workbook.
+                    if (XlsbExtractRecords.Hyperlink(record) is { Location: { Length: > 0 } location } hyperlink &&
+                        !OpenXmlFormulaLocations.HasExternalTarget(sheet.Part, hyperlink.RelationshipId))
                     {
                         locations.Add(new FormulaLocation(
                             FormulaLocationKind.Hyperlink,
@@ -719,7 +775,7 @@ internal static class XlsbSheetExtractor
         ExtractTaintModel model,
         SheetSelection selection,
         NameRenumbering names,
-        HashSet<uint> usedPivotCaches,
+        HashSet<uint> keptPivotCaches,
         bool requestFullCalculation,
         CancellationToken cancellationToken)
     {
@@ -836,7 +892,7 @@ internal static class XlsbSheetExtractor
                 case XlsbExtractRecords.BeginPivotCacheId:
                     {
                         // BrtBeginPivotCacheID (2.4.169): idSx (4), RelID.
-                        if (usedPivotCaches.Contains(record.ReadUInt32(0)))
+                        if (keptPivotCaches.Contains(record.ReadUInt32(0)))
                         {
                             break;
                         }
@@ -1010,6 +1066,9 @@ internal static class XlsbSheetExtractor
 
         /// <summary>Gets or sets the number of formula cells pass 2 will freeze.</summary>
         public int FrozenCells { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether an array formula freezes.</summary>
+        public bool FreezesArrayAnchor { get; set; }
 
         // A cell that shares a formula no range defines, or a range that does not cover it,
         // cannot be read, so it is frozen.

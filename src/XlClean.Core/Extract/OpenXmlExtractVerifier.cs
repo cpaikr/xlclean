@@ -15,16 +15,20 @@ using XlClean.Core.Styles;
 /// Workbook: the output's sheets are the requested ones, in source order, with their source
 /// entries; no part of a removed sheet remains; no part was added; every part outside the
 /// workbook part, the kept worksheets and their tables, the shared-string table, and the
-/// extended properties is byte-identical, with the same relationships; the package keeps its
-/// relationships apart from the thumbnail; every kept pivot table's cache id is in the
-/// workbook's cache list, pointing at the cache the table uses.
+/// extended properties is byte-identical, with the same relationships. From the source side,
+/// every relationship and part survives unless <see cref="ExtractPackageComparison"/> lists it as
+/// removable, and every source defined name survives unless it is local to a removed sheet or
+/// tainted. Every kept pivot table's cache id is in the workbook's cache list, pointing at the
+/// cache the table uses and the source listed for that id.
 /// </para>
 /// <para>
 /// Cells: each kept worksheet is streamed beside its source. Every cell is identical, or was a
 /// formula and is now the same cell without it, holding a saved value. Shared strings are
 /// compared by content, not index, and the output's table holds no string a kept cell does not
 /// use. Everything else in the worksheet is identical. Kept tables are identical apart from
-/// removed formula definitions.
+/// removed formula definitions. When a cell lost its formula or a table its formula definition,
+/// no data table remains, and when an array formula lost its definition, no kept formula,
+/// name, or location uses the spill operator.
 /// </para>
 /// <para>
 /// References: the output is re-read on its own. Every formula-bearing location reads only sheets
@@ -52,6 +56,7 @@ internal static class OpenXmlExtractVerifier
 
         HashSet<string> requested = new(sheetNames, StringComparer.OrdinalIgnoreCase);
         OpenXmlSheet[] keptSource = [.. sourceBook.Sheets.Where(sheet => requested.Contains(sheet.Name))];
+        OpenXmlSheet[] removedSource = [.. sourceBook.Sheets.Where(sheet => !requested.Contains(sheet.Name))];
         CompareSheetLists(sourceBook, outputBook, keptSource);
 
         HashSet<Uri> rewritten = [sourceBook.WorkbookPart.Uri, .. keptSource.Select(sheet => sheet.Part!.Uri)];
@@ -64,16 +69,26 @@ internal static class OpenXmlExtractVerifier
             rewritten.Add(sourceStrings.Uri);
         }
 
-        if (ExtendedPropertiesUri(source) is { } properties)
+        if (ExtractPackageComparison.ExtendedPropertiesUri(source) is { } properties)
         {
             rewritten.Add(properties);
         }
 
-        ComparePackageStructure(source, output, sourceBook.WorkbookPart.Uri, rewritten);
+        ExtractPackageComparison.Compare(
+            source,
+            output,
+            rewritten,
+            ExtractPackageComparison.RemovableRelationships(
+                source,
+                sourceBook.WorkbookPart,
+                removedSource.Select(sheet => sheet.RelationshipId),
+                keptSource.Select(sheet => sheet.Part!),
+                OpenXmlFormulaLocations.HasWorkbookSource));
 
         ExtractTaintModel sourceModel = sourceBook.CreateModel([]);
         ExtractTaintModel outputModel = outputBook.CreateModel([]);
-        ReferenceChecker references = new(sourceBook, outputBook, sourceModel, outputModel);
+        ReferenceChecker references = new(sourceBook, outputBook, sourceModel, outputModel, outputBook.CreateModel([], spillAnchorsFrozen: true));
+        CellFindings findings = new();
 
         string[] sourceStringTable = LoadStrings(sourceStrings);
         string[] outputStringTable = LoadStrings(outputStrings);
@@ -88,6 +103,7 @@ internal static class OpenXmlExtractVerifier
                 outputStringTable,
                 usedOutputStrings,
                 references,
+                findings,
                 cancellationToken);
         }
 
@@ -97,9 +113,10 @@ internal static class OpenXmlExtractVerifier
                 $"The shared-string table keeps {outputStringTable.Length - usedOutputStrings.Count} strings no kept cell uses.");
         }
 
+        int removedTableDefinitions = 0;
         foreach (OpenXmlTable table in outputBook.Tables)
         {
-            CompareTable(source, table);
+            removedTableDefinitions += CompareTable(source, table);
             foreach (XElement definition in LoadRoot(table.Part).Descendants()
                 .Where(element => element.Name == Main + "calculatedColumnFormula" || element.Name == Main + "totalsRowFormula"))
             {
@@ -107,10 +124,15 @@ internal static class OpenXmlExtractVerifier
             }
         }
 
-        CompareDefinedNames(sourceBook, outputBook);
+        CompareDefinedNames(sourceBook, outputBook, removedSource.Select(sheet => sheet.Position), findings.FrozeArrayAnchor);
         foreach (OpenXmlDefinedName name in outputBook.Names)
         {
-            references.Check($"defined name '{name.Info.Name}'", name.Element.Value, name.Info.LocalSheet, isCellFormula: false);
+            references.Check(
+                $"defined name '{name.Info.Name}'",
+                name.Element.Value,
+                OpenXmlFormulaScanner.Scan(name.Element.Value, definedName: true),
+                name.Info.LocalSheet,
+                isCellFormula: false);
         }
 
         FormulaLocationScan locations = OpenXmlFormulaLocations.Scan(
@@ -129,9 +151,17 @@ internal static class OpenXmlExtractVerifier
                 isCellFormula: false);
         }
 
+        // Recalculation on load would rebuild a kept data table from a frozen constant.
+        if ((findings.RemovedFormulas > 0 || removedTableDefinitions > 0) && findings.KeptDataTable is { } dataTable)
+        {
+            throw new ExtractVerificationException(
+                $"The {dataTable} keeps a data table, but other formulas were frozen.");
+        }
+
+        references.CheckSpill(findings.FrozeArrayAnchor);
         CheckNoExternalLinks(output, outputBook);
         CheckViews(outputBook);
-        CheckPivotCaches(outputBook);
+        CheckPivotCaches(sourceBook, outputBook);
     }
 
     private static void CompareSheetLists(OpenXmlExtractWorkbook source, OpenXmlExtractWorkbook output, OpenXmlSheet[] kept)
@@ -166,90 +196,6 @@ internal static class OpenXmlExtractVerifier
         }
     }
 
-    private static void ComparePackageStructure(Package source, Package output, Uri workbookUri, HashSet<Uri> rewritten)
-    {
-        // The thumbnail is dropped, because it may picture a removed sheet.
-        if (!SameRelationships(
-            source.GetRelationships().Where(relationship => relationship.RelationshipType != SheetExtractionEngine.ThumbnailRelationship),
-            output.GetRelationships(),
-            subset: false))
-        {
-            throw new ExtractVerificationException("The package relationships changed.");
-        }
-
-        HashSet<Uri> sourceReachable = OpenXmlExtractWorkbook.ReachableParts(source);
-        HashSet<Uri> outputReachable = OpenXmlExtractWorkbook.ReachableParts(output);
-        foreach (PackagePart outputPart in output.GetParts())
-        {
-            if (PackUriHelper.IsRelationshipPartUri(outputPart.Uri))
-            {
-                continue;
-            }
-
-            if (!source.PartExists(outputPart.Uri))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' was added.");
-            }
-
-            PackagePart sourcePart = source.GetPart(outputPart.Uri);
-            if (!string.Equals(sourcePart.ContentType, outputPart.ContentType, StringComparison.Ordinal))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' changed content type.");
-            }
-
-            bool isWorkbook = outputPart.Uri == workbookUri;
-            if (!SameRelationships(sourcePart.GetRelationships(), outputPart.GetRelationships(), subset: isWorkbook))
-            {
-                throw new ExtractVerificationException($"The relationships of part '{outputPart.Uri}' changed.");
-            }
-
-            if (!rewritten.Contains(outputPart.Uri) && !SameBytes(sourcePart, outputPart))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' changed.");
-            }
-
-            if (!outputReachable.Contains(outputPart.Uri) && sourceReachable.Contains(outputPart.Uri))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' is left behind with nothing referring to it.");
-            }
-        }
-    }
-
-    private static bool SameRelationships(
-        IEnumerable<PackageRelationship> source,
-        IEnumerable<PackageRelationship> output,
-        bool subset)
-    {
-        static string Describe(PackageRelationship relationship) =>
-            $"{relationship.Id}|{relationship.RelationshipType}|{relationship.TargetUri.OriginalString}|{relationship.TargetMode}";
-
-        HashSet<string> expected = [.. source.Select(Describe)];
-        string[] actual = [.. output.Select(Describe)];
-        return actual.All(expected.Contains) && (subset || actual.Length == expected.Count);
-    }
-
-    private static bool SameBytes(PackagePart source, PackagePart output)
-    {
-        using Stream first = source.GetStream(FileMode.Open, FileAccess.Read);
-        using Stream second = output.GetStream(FileMode.Open, FileAccess.Read);
-        byte[] firstBuffer = new byte[81920];
-        byte[] secondBuffer = new byte[81920];
-        while (true)
-        {
-            int firstRead = first.ReadAtLeast(firstBuffer, firstBuffer.Length, throwOnEndOfStream: false);
-            int secondRead = second.ReadAtLeast(secondBuffer, secondBuffer.Length, throwOnEndOfStream: false);
-            if (firstRead != secondRead || !firstBuffer.AsSpan(0, firstRead).SequenceEqual(secondBuffer.AsSpan(0, secondRead)))
-            {
-                return false;
-            }
-
-            if (firstRead == 0)
-            {
-                return true;
-            }
-        }
-    }
-
     private static void CompareWorksheet(
         OpenXmlSheet source,
         OpenXmlSheet output,
@@ -257,6 +203,7 @@ internal static class OpenXmlExtractVerifier
         string[] outputStrings,
         HashSet<int> usedOutputStrings,
         ReferenceChecker references,
+        CellFindings findings,
         CancellationToken cancellationToken)
     {
         using Stream sourceStream = source.Part!.GetStream(FileMode.Open, FileAccess.Read);
@@ -294,9 +241,19 @@ internal static class OpenXmlExtractVerifier
             {
                 XElement outputCell = outputItem.Cell ??
                     throw new ExtractVerificationException($"Worksheet '{output.Name}' lost cell '{(string?)sourceCell.Attribute("r")}'.");
-                CompareCell(output.Name, sourceCell, outputCell, sourceStrings, outputStrings, usedOutputStrings);
+                if (CompareCell(output.Name, sourceCell, outputCell, sourceStrings, outputStrings, usedOutputStrings) is { } removed)
+                {
+                    findings.RemovedFormulas++;
+                    findings.FrozeArrayAnchor |= (string?)removed.Attribute("t") == "array";
+                }
+
                 if (outputCell.Element(Main + "f") is { } formula)
                 {
+                    if ((string?)formula.Attribute("t") == "dataTable")
+                    {
+                        findings.KeptDataTable ??= $"worksheet '{output.Name}' cell '{(string?)outputCell.Attribute("r")}'";
+                    }
+
                     if ((string?)formula.Attribute("t") == "shared")
                     {
                         (formula.Value.Length > 0 ? masters : sharers).Add((string?)formula.Attribute("si") ?? string.Empty);
@@ -328,7 +285,8 @@ internal static class OpenXmlExtractVerifier
         }
     }
 
-    private static void CompareCell(
+    // Returns the source formula the output cell lost, or null when it kept everything.
+    private static XElement? CompareCell(
         string sheetName,
         XElement source,
         XElement output,
@@ -348,7 +306,7 @@ internal static class OpenXmlExtractVerifier
         bool sharedString = (string?)source.Attribute("t") == "s";
         XElement[] outputChildren = [.. output.Elements()];
         int next = 0;
-        bool formulaRemoved = false;
+        XElement? removedFormula = null;
         foreach (XElement child in source.Elements())
         {
             if (next < outputChildren.Length && outputChildren[next].Name == child.Name)
@@ -373,7 +331,7 @@ internal static class OpenXmlExtractVerifier
             }
             else if (child.Name == Main + "f")
             {
-                formulaRemoved = true;
+                removedFormula = child;
             }
             else
             {
@@ -386,27 +344,33 @@ internal static class OpenXmlExtractVerifier
             throw Changed("gained content");
         }
 
-        if (formulaRemoved &&
+        if (removedFormula is not null &&
             !CachedFormulaValue.IsPresent(output.Element(Main + "v")?.Value, (string?)output.Attribute("t") == "str"))
         {
             throw Changed("lost its formula without a saved value");
         }
+
+        return removedFormula;
     }
 
-    private static void CompareTable(Package source, OpenXmlTable outputTable)
+    // Returns the formula definitions the table lost.
+    private static int CompareTable(Package source, OpenXmlTable outputTable)
     {
         if (!source.PartExists(outputTable.Part.Uri))
         {
             throw new ExtractVerificationException($"Table part '{outputTable.Part.Uri}' was added.");
         }
 
+        int removed = 0;
         CompareAllowingRemovedDefinitions(
             LoadRoot(source.GetPart(outputTable.Part.Uri)),
             LoadRoot(outputTable.Part),
-            $"table '{outputTable.DisplayName}'");
+            $"table '{outputTable.DisplayName}'",
+            ref removed);
+        return removed;
     }
 
-    private static void CompareAllowingRemovedDefinitions(XElement source, XElement output, string owner)
+    private static void CompareAllowingRemovedDefinitions(XElement source, XElement output, string owner, ref int removed)
     {
         if (source.Name != output.Name || Attributes(source) != Attributes(output))
         {
@@ -419,9 +383,13 @@ internal static class OpenXmlExtractVerifier
         {
             if (next < outputChildren.Length && outputChildren[next].Name == child.Name)
             {
-                CompareAllowingRemovedDefinitions(child, outputChildren[next++], owner);
+                CompareAllowingRemovedDefinitions(child, outputChildren[next++], owner, ref removed);
             }
-            else if (child.Name != Main + "calculatedColumnFormula" && child.Name != Main + "totalsRowFormula")
+            else if (child.Name == Main + "calculatedColumnFormula" || child.Name == Main + "totalsRowFormula")
+            {
+                removed++;
+            }
+            else
             {
                 throw new ExtractVerificationException($"The {owner} lost '{child.Name.LocalName}'.");
             }
@@ -434,14 +402,34 @@ internal static class OpenXmlExtractVerifier
         }
     }
 
-    private static void CompareDefinedNames(OpenXmlExtractWorkbook source, OpenXmlExtractWorkbook output)
+    // Every output name is a source name unchanged, and every source name survives unless it is
+    // local to a removed sheet or tainted, by the source and the frozen anchors the output shows.
+    private static void CompareDefinedNames(
+        OpenXmlExtractWorkbook source,
+        OpenXmlExtractWorkbook output,
+        IEnumerable<int> removedSheets,
+        bool frozeArrayAnchor)
     {
         HashSet<string> sourceNames = [.. source.Names.Select(name => DescribeName(source, name))];
+        HashSet<string> outputNames = [];
         foreach (OpenXmlDefinedName name in output.Names)
         {
-            if (!sourceNames.Contains(DescribeName(output, name)))
+            string described = DescribeName(output, name);
+            if (!sourceNames.Contains(described))
             {
                 throw new ExtractVerificationException($"Defined name '{name.Info.Name}' is not a source name unchanged.");
+            }
+
+            outputNames.Add(described);
+        }
+
+        ExtractTaintModel model = source.CreateModel(removedSheets, frozeArrayAnchor);
+        for (int index = 0; index < source.Names.Count; index++)
+        {
+            if (!model.IsNameTainted(index) && !outputNames.Contains(DescribeName(source, source.Names[index])))
+            {
+                throw new ExtractVerificationException(
+                    $"Defined name '{source.Names[index].Info.Name}' was removed, but it reads only what the output keeps.");
             }
         }
     }
@@ -472,8 +460,36 @@ internal static class OpenXmlExtractVerifier
     }
 
     // Every pivot table on a kept sheet names its cache by cacheId; the workbook's entry with that
-    // id must remain and point at the cache definition the table itself relates to.
-    private static void CheckPivotCaches(OpenXmlExtractWorkbook workbook)
+    // id must remain, point at the cache definition the table itself relates to, and be the cache
+    // part the source workbook listed for that id.
+    private static void CheckPivotCaches(OpenXmlExtractWorkbook source, OpenXmlExtractWorkbook output)
+    {
+        Dictionary<string, Uri?> sourceCaches = ListedPivotCaches(source);
+        Dictionary<string, Uri?> outputCaches = ListedPivotCaches(output);
+        foreach (OpenXmlSheet sheet in output.Sheets)
+        {
+            foreach (PackagePart pivotTable in OpenXmlStyleReader.GetRelatedParts(sheet.Part!, OpenXmlExtractWorkbook.PivotTableRelationship))
+            {
+                string cacheId = (string?)LoadRoot(pivotTable).Attribute("cacheId") ?? string.Empty;
+                Uri? cacheDefinition = OpenXmlStyleReader
+                    .GetRelatedParts(pivotTable, OpenXmlExtractWorkbook.PivotCacheDefinitionRelationship)
+                    .SingleOrDefault()?.Uri;
+                if (!outputCaches.TryGetValue(cacheId, out Uri? listed) || listed is null || listed != cacheDefinition)
+                {
+                    throw new ExtractVerificationException(
+                        $"Pivot table '{pivotTable.Uri}' on sheet '{sheet.Name}' uses cache {cacheId}, which the workbook does not list for its cache.");
+                }
+
+                if (!sourceCaches.TryGetValue(cacheId, out Uri? before) || before != listed)
+                {
+                    throw new ExtractVerificationException(
+                        $"Pivot table '{pivotTable.Uri}' on sheet '{sheet.Name}' uses cache {cacheId}, which now names another cache than in the source.");
+                }
+            }
+        }
+    }
+
+    private static Dictionary<string, Uri?> ListedPivotCaches(OpenXmlExtractWorkbook workbook)
     {
         XName relationshipId = OpenXmlExtractWorkbook.Relationships + "id";
         Dictionary<string, Uri?> caches = new(StringComparer.Ordinal);
@@ -486,21 +502,7 @@ internal static class OpenXmlExtractVerifier
                 : null;
         }
 
-        foreach (OpenXmlSheet sheet in workbook.Sheets)
-        {
-            foreach (PackagePart pivotTable in OpenXmlStyleReader.GetRelatedParts(sheet.Part!, OpenXmlExtractWorkbook.PivotTableRelationship))
-            {
-                string cacheId = (string?)LoadRoot(pivotTable).Attribute("cacheId") ?? string.Empty;
-                Uri? cacheDefinition = OpenXmlStyleReader
-                    .GetRelatedParts(pivotTable, OpenXmlExtractWorkbook.PivotCacheDefinitionRelationship)
-                    .SingleOrDefault()?.Uri;
-                if (!caches.TryGetValue(cacheId, out Uri? listed) || listed is null || listed != cacheDefinition)
-                {
-                    throw new ExtractVerificationException(
-                        $"Pivot table '{pivotTable.Uri}' on sheet '{sheet.Name}' uses cache {cacheId}, which the workbook does not list for its cache.");
-                }
-            }
-        }
+        return caches;
     }
 
     private static IEnumerable<WorksheetItem> Items(XmlReader reader)
@@ -605,12 +607,6 @@ internal static class OpenXmlExtractVerifier
             .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
             .SingleOrDefault();
 
-    private static Uri? ExtendedPropertiesUri(Package package) =>
-        package.GetRelationshipsByType(OpenXmlExtractWorkbook.ExtendedPropertiesRelationship)
-            .Where(relationship => relationship.TargetMode == TargetMode.Internal)
-            .Select(relationship => PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), relationship.TargetUri))
-            .FirstOrDefault();
-
     private static XElement LoadRoot(PackagePart part)
     {
         using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
@@ -622,13 +618,40 @@ internal static class OpenXmlExtractVerifier
 
     private sealed record WorksheetItem(XmlToken? Token, XElement? Cell);
 
+    /// <summary>What the cell comparison found across the kept worksheets.</summary>
+    private sealed class CellFindings
+    {
+        /// <summary>Gets or sets the cells that lost their formula.</summary>
+        public int RemovedFormulas { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether an array formula lost its formula.</summary>
+        public bool FrozeArrayAnchor { get; set; }
+
+        /// <summary>Gets or sets where the first kept data-table formula is, if any.</summary>
+        public string? KeptDataTable { get; set; }
+    }
+
     /// <summary>Checks that a location of the output reads only what the output has.</summary>
+    /// <param name="spillModel">The output model with every use of the spill operator tainted.</param>
     private sealed class ReferenceChecker(
         OpenXmlExtractWorkbook sourceBook,
         OpenXmlExtractWorkbook outputBook,
         ExtractTaintModel sourceModel,
-        ExtractTaintModel outputModel)
+        ExtractTaintModel outputModel,
+        ExtractTaintModel spillModel)
     {
+        private string? spillUser;
+
+        /// <summary>Fails when a frozen array anchor leaves a spill reference behind.</summary>
+        public void CheckSpill(bool frozeArrayAnchor)
+        {
+            if (frozeArrayAnchor && spillUser is not null)
+            {
+                throw new ExtractVerificationException(
+                    $"The {spillUser} uses the spill operator, but an array formula was frozen and no longer spills.");
+            }
+        }
+
         public void Check(string where, string text, int? outputSheet, bool isCellFormula) =>
             Check(where, text, OpenXmlFormulaScanner.Scan(text), outputSheet, isCellFormula);
 
@@ -644,6 +667,12 @@ internal static class OpenXmlExtractVerifier
             if (isCellFormula && taint.CallsIndirect)
             {
                 throw new ExtractVerificationException($"The {where} calls INDIRECT but was kept: '{text}'.");
+            }
+
+            // Directly or through a defined name.
+            if (spillModel.Classify(references, outputSheet).Tainted)
+            {
+                spillUser ??= $"{where} ('{text}')";
             }
 
             // The output's own order cannot show a removed middle sheet; the source's can.

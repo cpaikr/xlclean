@@ -63,9 +63,11 @@ or a failure to start.
   similar sheet-dependent function becomes its saved value; formulas among
   kept sheets stay. Sheet names match whole, case ignored; every workbook of
   the run must have every named sheet; write a name starting with `-` as
-  `--sheet=<name>`. It does not remove the VBA project, custom XML, rich
-  data, document properties, printer settings, or unused styles, so do not
-  promise a copy free of every trace of the removed sheets.
+  `--sheet=<name>`. Once an array formula freezes, every spill reference
+  (`A1#`) freezes too. It does not remove the VBA project, custom XML, rich
+  data, document properties, printer settings, unused styles, or pivot
+  caches of external data, OLAP cubes, consolidations, or scenarios, so do
+  not promise a copy free of every trace of the removed sheets.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.

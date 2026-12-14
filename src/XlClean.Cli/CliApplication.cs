@@ -142,16 +142,20 @@ internal static class CliApplication
         3-D range spanning one, a table on one, or a defined name that reads one),
         another workbook, or calls INDIRECT or another function that depends on the
         set of sheets (SHEET, SHEETS, GET.CELL, GET.WORKBOOK, EVALUATE, TEXTREF,
-        GET.DOCUMENT, NAMES, GET.DEF), or that cannot be read; and every data table, once
-        anything else is frozen.
+        GET.DOCUMENT, NAMES, GET.DEF), or that cannot be read; every data table, once
+        anything else is frozen; and every spill reference (A1#), once an array
+        formula is frozen.
         Removed: the other sheets, defined names that read them, table formula
-        definitions that read them, links to other workbooks, pivot caches no kept
-        pivot table uses, the calculation chain, unused shared strings, the sheet
-        list in the document properties, the thumbnail, and web-publish entries.
+        definitions that read them, links to other workbooks, pivot caches of this
+        workbook's ranges that no kept pivot table uses, the calculation chain,
+        unused shared strings, the sheet list in the document properties, the
+        thumbnail, and web-publish entries. When anything was removed or frozen,
         Excel recalculates on open. Not cleaned: the VBA project, custom XML, rich
-        data, document properties, printer settings, and unused styles. Before an
-        output is published, every kept cell is checked against the source and every
-        reference re-read.
+        data, document properties, printer settings, unused styles, and pivot
+        caches of external data, OLAP cubes, consolidations, or scenarios. Before an
+        output is published, every kept cell is checked against the source, every
+        reference re-read, and every part, relationship, and defined name not removed
+        above is checked to remain.
 
         changes: keptSheets and removedSheets (names in workbook order),
           frozenFormulas, removedDefinedNames, removedExternalLinks,
@@ -161,9 +165,10 @@ internal static class CliApplication
           hidden), missing-cached-value, invalid-workbook, file-access, unexpected,
           unsupported-workbook-content (a named sheet is not a worksheet; a
           conditional format, data validation, chart, sparkline, form control,
-          linked picture, or pivot table on a kept sheet reads what is removed;
-          slicers, timelines, or a Power Pivot data model; .xlsb custom views and
-          records this tool does not know).
+          linked picture, or pivot table on a kept sheet reads what is removed or a
+          spill reference to a frozen array; slicers, timelines, a Power Pivot data
+          model, or pivot tables outside the sheets; .xlsb custom views and records
+          this tool does not know).
 
         Warnings: manual calculation mode; formulas frozen because they call
         INDIRECT; conditional formats, data validations, or other formulas outside

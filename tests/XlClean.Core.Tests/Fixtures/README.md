@@ -37,6 +37,11 @@ records Excel writes, not records the tests construct.
   blocks, `B1:B10` (`=AGone+E1`, reads `Gone1`) and `C1:C10` (`=ZKeep+E1*10`,
   reads `K2`). It was built as `.xlsm` with the shared blocks written into the
   sheet XML, then recalculated and saved as `.xlsb` by Excel.
+- `ExtractSpill.xlsb` (2026-12-14): sheets `Gone` and `Keep`. `Keep!A1:A3`
+  is a dynamic array of `=Gone!A1:A3`, `E1:E3` one of `=SEQUENCE(3)`; `C1`
+  (`=SUM(A1#)`), `F1` (`=SUM(E1#)`), `G1` (`=ROWS(Keep!E1#)`), and the
+  workbook name `SpillName` (`=Keep!$E$1#`, used by `H1`) hold the spill
+  operator as Excel writes it: `PtgName` to the hidden `_xlfn.ANCHORARRAY`.
 
 Before committing, `docProps/core.xml` was replaced (author fields and dates)
 and the save-folder record group (`BrtAbsPath15` in `workbook.bin`) was

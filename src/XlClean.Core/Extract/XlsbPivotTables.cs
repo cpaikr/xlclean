@@ -5,8 +5,9 @@ using System.IO.Packaging;
 /// <summary>What .xlsb sheet extraction reads from pivot table and pivot cache parts.</summary>
 internal static class XlsbPivotTables
 {
-    // BrtBeginPCDField (2.4.136) byte 0, bit 6: fLoadFmla, a calculated field.
-    private const byte CalculatedFieldFlag = 0x40;
+    // BrtBeginPCDField (2.4.136) flags bit 8, byte 1 bit 0: fLoadFmla, a calculated field. Excel 16
+    // writes 00 01 there for a calculated field and 04 00 (fSrcField) for a source field.
+    private const byte CalculatedFieldFlag = 0x01;
 
     /// <summary>The cache a pivot table uses: BrtBeginSXView (2.4.278) idCache, at offset 28.</summary>
     public static uint CacheId(PackagePart pivotTable, CancellationToken cancellationToken)
@@ -51,7 +52,7 @@ internal static class XlsbPivotTables
 
                 // Calculated fields and items are PivotParsedFormulas, which can hold defined-name
                 // indices this tool would have to renumber.
-                case XlsbExtractRecords.BeginPcdField when record.Data.Length > 0 && (record.Data[0] & CalculatedFieldFlag) != 0:
+                case XlsbExtractRecords.BeginPcdField when record.Data.Length > 1 && (record.Data[1] & CalculatedFieldFlag) != 0:
                 case XlsbExtractRecords.BeginPcdCalcItem or XlsbExtractRecords.BeginPcdCalcMem or
                     XlsbExtractRecords.BeginPcdCalcMem14 or XlsbExtractRecords.BeginPcdCalcMemExt or XlsbExtractRecords.PcdCalcMem15:
                     throw ExtractFailureException.Unsupported(
@@ -69,6 +70,34 @@ internal static class XlsbPivotTables
             default:
                 return ($"cache source type {sourceType?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "missing"}", FormulaReferences.Unreadable);
         }
+    }
+
+    /// <summary>
+    /// Whether a pivot cache's source is a worksheet range, table, or defined name of this
+    /// workbook, so that, unused, it can be deleted. Caches of external data, OLAP cubes (which
+    /// cube functions may use without a pivot table), consolidations, and scenarios are kept.
+    /// </summary>
+    public static bool HasWorkbookSource(PackagePart cache, CancellationToken cancellationToken)
+    {
+        uint? sourceType = null;
+        Biff12Record? range = null;
+        foreach (Biff12Record record in XlsbPackage.ReadAllRecords(cache, cancellationToken))
+        {
+            switch (record.Type)
+            {
+                case XlsbExtractRecords.BeginPcdSource:
+                    sourceType = record.ReadUInt32(0);
+                    break;
+                case XlsbExtractRecords.BeginPcdSRange:
+                    range = record;
+                    break;
+            }
+        }
+
+        return sourceType == 0 &&
+            range is { Data.Length: >= 3 } source &&
+            (source.Data[2] & 0x1) == 0 &&
+            ((source.Data[0] & 0x1) != 0 || (source.Data[2] & 0x2) != 0);
     }
 
     private static (string Text, FormulaReferences References) Range(Biff12Record record, ExtractTaintModel model)

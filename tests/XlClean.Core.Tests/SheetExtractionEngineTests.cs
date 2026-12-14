@@ -891,6 +891,179 @@ public sealed class SheetExtractionEngineTests
         Assert.AreEqual("First_시트추출.xlsx", Path.GetFileName(Directory.EnumerateFiles(outputDirectory).Single()));
     }
 
+    [TestMethod]
+    [DataRow("Gone!A1:A3", 4, 1)]
+    [DataRow("B1:B3", 0, 0)]
+    public async Task SpillReferencesFreezeWhenADynamicArrayAnchorFreezes(string anchorFormula, int frozen, int removedNames)
+    {
+        // As Excel 16 writes them: A1# and E1# are _xlfn.ANCHORARRAY, in cells and in a name.
+        string input = Path.Combine(testDirectory, "Spill.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                $"""<row r="1"><c r="A1"><f t="array" ref="A1:A3">{anchorFormula}</f><v>1</v></c><c r="B1"><v>1</v></c><c r="C1"><f>SUM(_xlfn.ANCHORARRAY(A1))</f><v>6</v></c>""" +
+                """<c r="D1"><f>SUM(E1:E3)</f><v>6</v></c><c r="E1"><f t="array" ref="E1:E3">_xlfn.SEQUENCE(3)</f><v>1</v></c><c r="F1"><f>SUM(_xlfn.ANCHORARRAY(E1))</f><v>6</v></c>""" +
+                """<c r="H1"><f>SUM(SpillName)</f><v>6</v></c></row>""" +
+                """<row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>2</v></c><c r="E2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c><c r="B3"><v>3</v></c><c r="E3"><v>3</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>""")
+            .Names("""<definedName name="SpillName">_xlfn.ANCHORARRAY(Keep!$E$1)</definedName>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(frozen, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(removedNames, result.Changes.RemovedDefinedNames);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        foreach (string reference in new[] { "C1", "F1", "H1" })
+        {
+            Assert.AreEqual(frozen > 0, Cell(sheet, reference).Element(MainNamespace + "f") is null, reference);
+        }
+
+        Assert.AreEqual("SUM(E1:E3)", Cell(sheet, "D1").Element(MainNamespace + "f")!.Value);
+        Assert.AreEqual("_xlfn.SEQUENCE(3)", Cell(sheet, "E1").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task SpillReferenceOutsideTheCellsFailsWhenAnAnchorFreezes()
+    {
+        string input = Path.Combine(testDirectory, "Spill.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f t="array" ref="A1:A2">Gone!A1:A2</f><v>1</v></c><c r="E1"><f t="array" ref="E1:E2">_xlfn.SEQUENCE(2)</f><v>1</v></c></row>""" +
+                """<row r="2"><c r="A2"><v>2</v></c><c r="E2"><v>2</v></c></row>""",
+                """<conditionalFormatting sqref="B1"><cfRule type="expression" priority="1"><formula>ROWS(_xlfn.ANCHORARRAY(E1))&gt;1</formula></cfRule></conditionalFormatting>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "ANCHORARRAY", "Keep");
+    }
+
+    [TestMethod]
+    public async Task NameReadingTheSheetItIsUsedOnStays()
+    {
+        // "!$B$1" has no sheet: it reads B1 of whichever sheet uses the name.
+        string input = Path.Combine(testDirectory, "Relative.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>Here*2</f><v>4</v></c><c r="B1"><v>2</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Names("""<definedName name="Here">!$B$1</definedName>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(0, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(0, result.Changes.RemovedDefinedNames);
+        Assert.AreEqual("Here*2", Cell(Root(result.OutputPath!, WorksheetUri(0)), "A1").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    [DataRow("""<cacheSource type="external" connectionId="1"/>""")]
+    [DataRow("""<cacheSource type="consolidation"><consolidation><rangeSets count="1"><rangeSet ref="A1:A2" sheet="Gone"/></rangeSets></consolidation></cacheSource>""")]
+    [DataRow("""<cacheSource type="scenario"/>""")]
+    [DataRow("""<cacheSource type="worksheet"><worksheetSource ref="A1:A2" sheet="Sheet1" r:id="rIdBook"/></cacheSource>""")]
+    public async Task UnusedPivotCacheIsKeptUnlessItsSourceIsInTheWorkbook(string cacheSource)
+    {
+        string input = Path.Combine(testDirectory, "Cube.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>2</v></c></row>""")
+            .SheetPart("Gone", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable2.xml", PivotTable("GonePivot", 2), "rIdPivot")
+            .WorkbookPart(
+                PivotCacheRelationship,
+                PivotCacheContentType,
+                "/xl/pivotCache/pivotCacheDefinition2.xml",
+                $"""<pivotCacheDefinition xmlns="{Main}" xmlns:r="{RelationshipNamespace}" r:id="rId1">{cacheSource}<cacheFields count="1"><cacheField name="A"/></cacheFields></pivotCacheDefinition>""",
+                "rIdCache2")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="2" r:id="rIdCache2"/></pivotCaches>""")
+            .Save(input);
+        LinkPivotTables(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/pivotTables/pivotTable2.xml"));
+        Assert.IsTrue(PartExists(result.OutputPath!, "/xl/pivotCache/pivotCacheDefinition2.xml"));
+        Assert.AreEqual("2", (string?)Root(result.OutputPath!, WorkbookUri).Descendants(MainNamespace + "pivotCache").Single().Attribute("cacheId"));
+    }
+
+    [TestMethod]
+    public async Task PivotTablesOwnedByTheWorkbookFailTheFile()
+    {
+        string input = Path.Combine(testDirectory, "WorkbookPivot.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty)
+            .Sheet("Gone", string.Empty)
+            .WorkbookXml(afterNames: """<extLst><ext uri="{7E03D99C-DC04-49d9-9315-930204A7B6E9}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:pivotTableReferences><x15:pivotTableReference r:id="rIdModelPivot"/></x15:pivotTableReferences></ext></extLst>""")
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "pivot tables outside its sheets", "Keep");
+    }
+
+    [TestMethod]
+    public async Task HyperlinkWithATargetIsNotAPlaceInThisWorkbook()
+    {
+        string input = Path.Combine(testDirectory, "Links.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                string.Empty,
+                """<hyperlinks><hyperlink ref="A1" r:id="rIdWeb" location="Gone!A1" display="other file"/></hyperlinks>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(input, FileMode.Open, FileAccess.ReadWrite))
+        {
+            package.GetPart(new Uri(WorksheetUri(0), UriKind.Relative)).CreateRelationship(
+                new Uri("file:///C:/Other.xlsx", UriKind.Absolute),
+                System.IO.Packaging.TargetMode.External,
+                RelationshipNamespace + "/hyperlink",
+                "rIdWeb");
+        }
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsEmpty(result.Warnings);
+    }
+
+    [TestMethod]
+    public async Task AdjacentVmlFormulasAreEachRead()
+    {
+        string input = Path.Combine(testDirectory, "Vml.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<legacyDrawing r:id="rIdVml"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                RelationshipNamespace + "/vmlDrawing",
+                "application/vnd.openxmlformats-officedocument.vmlDrawing",
+                "/xl/drawings/vmlDrawing1.vml",
+                """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape><x:ClientData ObjectType="Drop"><x:FmlaLink>Keep!$B$2</x:FmlaLink><x:FmlaRange>Gone!$A$1:$A$3</x:FmlaRange></x:ClientData></v:shape></xml>""",
+                "rIdVml")
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "Gone!$A$1:$A$3", "Keep");
+    }
+
+    [TestMethod]
+    public async Task RewrittenPartKeepsCommentsAndProcessingInstructionsAroundItsRoot()
+    {
+        string input = Path.Combine(testDirectory, "Comments.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).Sheet("Gone", string.Empty).Save(input);
+        string workbook = ReadPart(input, WorkbookUri);
+        int root = workbook.IndexOf("<workbook", StringComparison.Ordinal);
+        ReplacePart(input, WorkbookUri, $"{workbook[..root]}<?mso-application progid=\"Excel.Sheet\"?><!-- before -->{workbook[root..]}<!-- after -->");
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        string output = ReadPart(result.OutputPath!, WorkbookUri);
+        StringAssert.StartsWith(output, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<?mso-application progid=\"Excel.Sheet\"?><!-- before --><workbook");
+        StringAssert.EndsWith(output, "</workbook><!-- after -->");
+    }
+
     private static XElement Root(string path, string uri) => XDocument.Parse(ReadPart(path, uri)).Root!;
 
     private static XElement Cell(XElement worksheet, string reference) =>

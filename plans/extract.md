@@ -58,18 +58,26 @@ Defaults chosen within that scope:
   removed**, because removing a middle sheet changes the result.
 - **Nothing of the removed sheets stays in the parts this tool owns.** The
   shared-string table is compacted to the strings the kept sheets use, pivot
-  caches no kept pivot table uses are deleted, external-link parts (with
+  caches no kept pivot table uses are deleted when their source is a range,
+  table, or name of this workbook, external-link parts (with
   their cached values) are deleted, the calculation chain is deleted, and the
   sheet-title list in `docProps/app.xml`, the package thumbnail, and
   workbook web-publish entries are dropped. Not cleaned: the VBA project,
   custom XML parts, rich-data parts, document properties, printer settings,
   and unused styles (`xlclean styles` handles those). The README states this
-  limit.
+  limit. An unused cache of external data, an OLAP cube, a consolidation, or
+  a scenario stays with its cached records: cube functions such as
+  `CUBEVALUE` use an OLAP cache through its connection with no pivot table,
+  and this tool does not judge the other source kinds. A consolidation cache
+  of a removed sheet therefore keeps that sheet's cached values; the README
+  states this limit too.
 - **A workbook with a Power Pivot data model fails**
   (`unsupported-workbook-content`); the model holds its own copy of table
   data that this tool cannot trim.
 - **Hyperlinks** to a removed sheet are left in place with a warning; they
-  are navigation, not data.
+  are navigation, not data. A hyperlink with a target (another file or a web
+  page) has its `location` inside that target, so it is not read as a place
+  in this workbook.
 - **Slicer and timeline caches** fail the file in this release
   (`unsupported-workbook-content`); they reference pivot caches and tables
   through structures this release does not rewrite.
@@ -92,8 +100,11 @@ cell, as Excel's Break Link does) when it:
    sheets (`SHEET`, `SHEETS`, and the XLM functions `GET.WORKBOOK`,
    `GET.CELL`, `EVALUATE`, `TEXTREF`, `GET.DOCUMENT`, `NAMES`, `GET.DEF`),
    directly or through a defined name (counted in a warning; the name itself
-   stays); or
-6. cannot be fully read by the scanner.
+   stays);
+6. cannot be fully read by the scanner; or
+7. uses the spill operator (`A1#`, stored as `_xlfn.ANCHORARRAY`), directly
+   or through a defined name, while an array or dynamic-array formula on a
+   kept sheet is frozen.
 
 Multi-cell definitions follow their defining formula. A tainted shared
 formula freezes every cell that shares it and the definition goes. A tainted
@@ -105,6 +116,18 @@ a frozen constant. A
 tainted table calculated-column or totals-row formula definition is removed
 the way `values` removes it, and the totals-row function setting stays.
 
+Rule 7 is blanket, like the data-table rule: a frozen anchor keeps its
+spilled values but no longer spills, so a spill reference to it would read
+`#REF!` on recalculation, and which anchor a spill reference names is not
+tracked. Every frozen array formula counts as a frozen anchor (an
+over-approximation for legacy CSE arrays). Pass 1 decides it: when an array
+formula freezes, the kept sheets are read again with the rule on. The rule
+only adds frozen formulas, so a second read settles it. A tainted name that
+uses the operator is deleted like any other. A defined name may start a
+reference with a bare `!` (`!$A$1`), meaning the sheet the name is used on;
+the scanner accepts that form in definitions only, as a reference with no
+sheet.
+
 `INDIRECT` or a sheet-set function inside a conditional format or data
 validation cannot be frozen and cannot be resolved; it stays, with a warning
 that gives the count.
@@ -114,14 +137,17 @@ A formula to freeze that has no saved value fails the file with
 
 ## What fails the file
 
-On a kept sheet, any of these that is tainted by rules 1 to 4 or 6:
+On a kept sheet, any of these that is tainted by rules 1 to 4, 6, or 7:
 conditional-format formulas (including the x14 extension form), data
 validation formulas, sparkline ranges, chart and chartEx formulas in the
 sheet's drawings, pivot-chart sources, shape text links, linked pictures
 (`a14:cameraTool` ranges and VML `FmlaPict`), form-control links (control
 properties and legacy VML), and a pivot table whose cache source is a removed
 sheet, another workbook, or a tainted name. Also: slicer or timeline caches
-anywhere in the workbook; a Power Pivot data model; a designated sheet that
+anywhere in the workbook; a Power Pivot data model; pivot tables the
+workbook owns outside its sheets (a workbook pivot-table relationship or
+x15 `pivotTableReference`, [MS-XLSX] CT_PivotTableReference), checked before
+the package changes; a designated sheet that
 is not a worksheet; in `.xlsb`, pivot caches with calculated fields or
 calculated items; and, in `.xlsb`, any record in a kept sheet, the workbook
 part, or a kept table part whose type is in neither the formula-bearing table
@@ -161,7 +187,8 @@ nor the known formula-free set (see below).
 - **Workbook part.** Remove the sheet entries and delete their parts with
   everything only they reach; delete tainted names and renumber
   `localSheetId`; delete `externalReferences` and its parts; drop unused
-  pivot caches and `webPublishObjects` (`webPublishing` holds only page
+  pivot caches whose source is this workbook (see Decisions) and
+  `webPublishObjects` (`webPublishing` holds only page
   settings and stays); point `activeTab` and `firstSheet` at a kept visible
   sheet; delete the calculation chain and set the calculation properties.
 
@@ -218,7 +245,9 @@ needed, but indices must stay consistent.
 - **Workbook part.** Remove `BrtBundleSh` records and the sheet parts,
   rewrite `BrtName` (delete, and remap the local sheet index), rewrite
   `BrtExternSheet`, remove external supporting-book records and parts,
-  fix `BrtBookView`, drop unused pivot cache ids and the web-publish item
+  fix `BrtBookView`, drop the ids of unused pivot caches whose source
+  (`BrtBeginPCDSource.iSrcType` 0 with a range or name of this workbook) is
+  this workbook, and the web-publish item
   group (`BrtBeginWebPubItems` to `BrtEndWebPubItems`, only empty
   `BrtBeginWebPubItem` pairs allowed inside), set `BrtCalcProp`. A `BrtName`
   with `cce = 0` (a macro name) refers to nothing: it is kept and never
@@ -257,6 +286,18 @@ records (`BrtBeginIconSet14`, `BrtBeginColorScale14`, `BrtColor14`,
 `BrtCFIcon`) and `BrtListTrFmla` (totals-row formulas) are in the tables
 from the specification only; Excel wrote none of them for the fixtures.
 
+Confirmed against Excel later the same day: `BrtBeginPCDField.fLoadFmla`
+(calculated field) is bit 8, the low bit of the second byte; Excel writes
+`00 01` there for a calculated field and `04 00` (`fSrcField`) for a source
+field. Excel writes the spill operator as `PtgName` to a hidden
+future-function name `_xlfn.ANCHORARRAY` (its definition `#NAME?`), the
+reference, and `PtgFuncVar(2, 0x00FF)`; `ExtractSpill` holds that form.
+Excel never wrote `BrtDValList`: a literal list validation is a `PtgStr` in
+`BrtDVal`, a list over 255 characters cannot be saved as `.xlsb`, and in
+`.xlsx` it becomes `_xlfn._LONGTEXT`. By [MS-XLSB] 2.4.358 the record holds
+string constants only, so it is in the formula-free set. A `BrtHLink` to a
+place in this workbook has an empty `relId`.
+
 ## Verification before publish
 
 The pipeline's reopen check stays. The operation adds, for both formats:
@@ -274,15 +315,31 @@ The pipeline's reopen check stays. The operation adds, for both formats:
   walked token uses a not-found `BrtExternSheet` entry.
 - **Workbook.** The output's sheets are exactly the kept ones, in order, no
   part of a removed sheet remains in the package, and every cache id a kept
-  pivot table uses is listed for the cache it uses.
+  pivot table uses is listed for the cache it uses and for the cache part the
+  source listed under that id.
+- **Retention, from the source side.** Every source relationship survives
+  unless it is in the allowed-removal set: the thumbnail; the workbook's
+  relationships to removed sheets, external links, the calculation chain,
+  volatile dependencies, and unused caches whose source is this workbook;
+  and, in `.xlsb`, a changed sheet's binary index. Every part survives unless
+  only those relationships reached it, so the VBA project and the document
+  properties must survive. Every source defined name survives unless it is
+  local to a removed sheet or tainted under the source model for this
+  extraction (names compared by name and scope sheet).
+- **Recalculation hazards.** When a cell lost its formula or a table a
+  formula definition, no data table remains; when an array formula lost its
+  definition, no kept formula, name, or location uses the spill operator.
+  Both are decided from the comparison, not from the transform's report.
 - **`.xlsb` structure.** Cell metadata may go only with the frozen formula
   it precedes, past any value metadata between them, which stays. A kept
   formula cell keeps its record type, and a sheet whose stream changed keeps
   no binary index. The output's shared and array ranges are re-read without the
   transform's plan: each range record follows a kept formula cell inside its
-  range, and each `PtgExp` cell names such a cell whose range covers it.
-  Dropped table formula definitions match the reported count, and no
-  web-publish item group remains.
+  range, and each `PtgExp` cell names such a cell whose range covers it; a
+  cell that owns a range names itself. Dropped table formula definitions
+  match the reported count, and no web-publish item group remains. The kept
+  sheets' XML parts (drawings, VML) are scanned from the output as in
+  `.xlsx`.
 
 The reference check shares the scanner with the transform, so a scanner
 defect can pass it. The cell comparison and the Excel round trip are the

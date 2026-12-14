@@ -12,7 +12,8 @@ internal sealed record TableInfo(string Name, int Sheet);
 /// <summary>How a formula relates to the sheets being removed.</summary>
 /// <param name="Tainted">
 /// It reads a removed or unknown sheet, another workbook, a tainted name, a table on a removed
-/// sheet, or a 3-D span with a removed sheet, or it could not be fully read.
+/// sheet, or a 3-D span with a removed sheet, or it could not be fully read; or it uses the spill
+/// operator while a dynamic-array anchor on a kept sheet is frozen.
 /// </param>
 /// <param name="CallsIndirect">
 /// It calls <c>INDIRECT</c> or another function whose result depends on the set of sheets,
@@ -39,6 +40,12 @@ internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect)
 /// definition has no sheet of its own, so there an identifier is tainted if any name it could mean
 /// is tainted. An identifier that matches no name and no table reads nothing; Excel shows #NAME?.
 /// </para>
+/// <para>
+/// A frozen dynamic-array anchor keeps its spilled values but no longer spills, so a spill
+/// reference (<c>A1#</c>) to it would read #REF! on recalculation. Which anchor a spill reference
+/// names is not tracked: when any anchor on a kept sheet freezes, every use of the spill operator
+/// is tainted, the way every data table freezes when anything freezes.
+/// </para>
 /// </remarks>
 internal sealed class ExtractTaintModel
 {
@@ -53,12 +60,17 @@ internal sealed class ExtractTaintModel
     /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
     /// <param name="names">Every defined name of the workbook.</param>
     /// <param name="tableInfos">Every table of the workbook.</param>
+    /// <param name="spillAnchorsFrozen">
+    /// Whether a dynamic-array anchor on a kept sheet is frozen, which taints every use of the
+    /// spill operator.
+    /// </param>
     /// <exception cref="InvalidDataException">Two sheets share a name, or a position is out of range.</exception>
     public ExtractTaintModel(
         IReadOnlyList<string> sheetNames,
         IEnumerable<int> removedSheets,
         IReadOnlyList<DefinedNameInfo> names,
-        IReadOnlyList<TableInfo> tableInfos)
+        IReadOnlyList<TableInfo> tableInfos,
+        bool spillAnchorsFrozen = false)
     {
         ArgumentNullException.ThrowIfNull(sheetNames);
         ArgumentNullException.ThrowIfNull(removedSheets);
@@ -66,6 +78,7 @@ internal sealed class ExtractTaintModel
         ArgumentNullException.ThrowIfNull(tableInfos);
 
         SheetNames = sheetNames;
+        SpillAnchorsFrozen = spillAnchorsFrozen;
         for (int index = 0; index < sheetNames.Count; index++)
         {
             if (!sheetPositions.TryAdd(sheetNames[index], index))
@@ -112,6 +125,9 @@ internal sealed class ExtractTaintModel
 
     /// <summary>Gets every defined name.</summary>
     public IReadOnlyList<DefinedNameInfo> Names { get; }
+
+    /// <summary>Gets a value indicating whether every use of the spill operator is tainted.</summary>
+    public bool SpillAnchorsFrozen { get; }
 
     /// <summary>Gets a value indicating whether the defined name at <paramref name="index"/> is deleted.</summary>
     public bool IsNameTainted(int index) => taintedNames[index];
@@ -219,7 +235,7 @@ internal sealed class ExtractTaintModel
 
     private FormulaTaint Evaluate(FormulaReferences references, int? contextSheet)
     {
-        bool tainted = references.IsUnreadable || references.ReadsExternalWorkbook;
+        bool tainted = references.IsUnreadable || references.ReadsExternalWorkbook || (SpillAnchorsFrozen && references.UsesSpill);
         bool indirect = references.CallsIndirect;
 
         foreach (SheetSpan span in references.Sheets)

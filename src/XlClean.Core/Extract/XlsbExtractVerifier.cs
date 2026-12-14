@@ -12,9 +12,12 @@ using System.IO.Packaging;
 /// Workbook: the output's sheets are the requested ones, in source order, on their source parts;
 /// no part of a removed sheet remains; no part was added; every part outside the workbook part,
 /// the kept worksheets and their tables, the shared-string table, and the extended properties is
-/// byte-identical, with the same or fewer relationships. Defined names are the source names minus
-/// the deleted ones, in order. No link to another workbook remains, every Xti is valid, and every
-/// kept pivot table's cache id resolves.
+/// byte-identical. From the source side, every relationship and part survives unless
+/// <see cref="ExtractPackageComparison"/> lists it as removable or it is the binary index of a
+/// changed sheet. Defined names are the source names minus the deleted ones, in order, and only
+/// names local to a removed sheet or tainted are deleted. No link to another workbook remains,
+/// every Xti is valid, and every kept pivot table's cache id resolves to the cache part the
+/// source listed for it.
 /// </para>
 /// <para>
 /// Cells: each kept worksheet is streamed beside its source. Every record is identical, or is a
@@ -24,7 +27,10 @@ using System.IO.Packaging;
 /// may go only with the frozen formula it precedes. The output's shared and array formulas are
 /// then re-read on their own: each range record follows a kept formula cell in its range, and
 /// each PtgExp cell names such a cell and lies in its range. Dropped table formula definitions
-/// match the reported count, and no web-publish item remains.
+/// match the reported count, and no web-publish item remains. When a cell lost its formula or a
+/// table its formula definition, no data table remains, and when an array formula was dropped,
+/// no kept formula, name, or location uses the spill operator. The kept sheets' XML parts
+/// (drawings, VML) are scanned as in .xlsx.
 /// </para>
 /// <para>
 /// "The same thing" is checked token by token: every byte is equal except name indices; every
@@ -73,32 +79,55 @@ internal static class XlsbExtractVerifier
             rewritten.Add(sourceStrings.Uri);
         }
 
-        HashSet<Uri> relationshipsMayShrink = [sourceBook.WorkbookPart.Uri, .. keptSource.Select(sheet => sheet.Part!.Uri)];
-        ComparePackageStructure(source, output, rewritten, relationshipsMayShrink);
+        if (ExtractPackageComparison.ExtendedPropertiesUri(source) is { } properties)
+        {
+            rewritten.Add(properties);
+        }
+
+        HashSet<(Uri Source, string Id)> removable = ExtractPackageComparison.RemovableRelationships(
+            source,
+            sourceBook.WorkbookPart,
+            sourceBook.Sheets.Where(sheet => removed[sheet.Position]).Select(sheet => sheet.RelationshipId),
+            keptSource.Select(sheet => sheet.Part!),
+            cache => XlsbPivotTables.HasWorkbookSource(cache, cancellationToken));
+        foreach (XlsbSheet sheet in keptSource)
+        {
+            // A binary index holds offsets into its sheet stream, so it goes when the stream changed.
+            if (!ExtractPackageComparison.SameBytes(sheet.Part!, output.GetPart(sheet.Part!.Uri)))
+            {
+                foreach (PackageRelationship index in sheet.Part!.GetRelationshipsByType(XlsbSheetExtractor.BinaryIndexRelationship))
+                {
+                    removable.Add((sheet.Part.Uri, index.Id));
+                }
+            }
+        }
+
+        ExtractPackageComparison.Compare(source, output, rewritten, removable);
         CheckLinks(output, outputBook, sourceBook, changes);
 
         ExtractTaintModel outputModel = outputBook.CreateModel([]);
-        FormulaComparer formulas = new(sourceBook, outputBook, outputModel, removed);
-        CompareNames(sourceBook, outputBook, formulas, changes);
+        FormulaComparer formulas = new(sourceBook, outputBook, outputModel, outputBook.CreateModel([], spillAnchorsFrozen: true), removed);
 
         byte[][] sourceStringTable = LoadStrings(sourceStrings, cancellationToken);
         byte[][] outputStringTable = LoadStrings(outputStrings, cancellationToken);
         HashSet<uint> usedOutputStrings = [];
-        int frozen = 0;
+        CellFindings findings = new();
         for (int index = 0; index < keptSource.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            frozen += CompareWorksheet(
+            CompareWorksheet(
                 keptSource[index],
                 outputBook.Sheets[index],
                 sourceStringTable,
                 outputStringTable,
                 usedOutputStrings,
                 formulas,
+                findings,
                 cancellationToken);
             CheckBinaryIndex(keptSource[index], outputBook.Sheets[index]);
         }
 
+        int frozen = findings.FrozenCells + findings.DroppedDataTables;
         if (frozen != changes.FrozenFormulas)
         {
             throw new ExtractVerificationException(
@@ -135,7 +164,27 @@ internal static class XlsbExtractVerifier
             throw new ExtractVerificationException("Web-publish items remain in the workbook part.");
         }
 
-        CheckPivotCaches(outputBook, cancellationToken);
+        CompareNames(sourceBook, outputBook, formulas, changes, sourceBook.CreateModel(
+            sourceBook.Sheets.Where(sheet => removed[sheet.Position]).Select(sheet => sheet.Position),
+            findings.FrozeArrayAnchor));
+
+        // The kept sheets' drawings and VML, re-read from the output alone.
+        foreach (FormulaLocation location in OpenXmlFormulaLocations
+            .Scan(output, outputBook.Sheets.Select(sheet => (sheet.Position, sheet.Part!)), outputModel, cancellationToken)
+            .Locations
+            .Where(location => location.Kind == FormulaLocationKind.Content))
+        {
+            formulas.CheckLocation($"sheet '{outputBook.Sheets[location.Sheet].Name}' {location.Description}", location);
+        }
+
+        // Recalculation on load would rebuild a kept data table from a frozen constant.
+        if ((findings.FrozenCells > 0 || removedTableFormulas > 0) && findings.KeptDataTable is { } dataTable)
+        {
+            throw new ExtractVerificationException($"The {dataTable} keeps a data table, but other formulas were frozen.");
+        }
+
+        formulas.CheckSpill(findings.FrozeArrayAnchor);
+        CheckPivotCaches(sourceBook, outputBook, cancellationToken);
         CheckViews(outputBook);
     }
 
@@ -165,52 +214,6 @@ internal static class XlsbExtractVerifier
             if (outputPackage.PartExists(sheet.Part!.Uri))
             {
                 throw new ExtractVerificationException($"The part of removed sheet '{sheet.Name}' remains.");
-            }
-        }
-    }
-
-    private static void ComparePackageStructure(Package source, Package output, HashSet<Uri> rewritten, HashSet<Uri> relationshipsMayShrink)
-    {
-        if (!SameRelationships(source.GetRelationships(), output.GetRelationships(), subset: true))
-        {
-            throw new ExtractVerificationException("The package relationships changed.");
-        }
-
-        HashSet<Uri> sourceReachable = OpenXmlExtractWorkbook.ReachableParts(source);
-        HashSet<Uri> outputReachable = OpenXmlExtractWorkbook.ReachableParts(output);
-        foreach (PackagePart outputPart in output.GetParts())
-        {
-            if (PackUriHelper.IsRelationshipPartUri(outputPart.Uri))
-            {
-                continue;
-            }
-
-            if (!source.PartExists(outputPart.Uri))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' was added.");
-            }
-
-            PackagePart sourcePart = source.GetPart(outputPart.Uri);
-            if (!string.Equals(sourcePart.ContentType, outputPart.ContentType, StringComparison.Ordinal))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' changed content type.");
-            }
-
-            if (!SameRelationships(sourcePart.GetRelationships(), outputPart.GetRelationships(), relationshipsMayShrink.Contains(outputPart.Uri)))
-            {
-                throw new ExtractVerificationException($"The relationships of part '{outputPart.Uri}' changed.");
-            }
-
-            // The extended properties lose their sheet-title list.
-            bool extendedProperties = outputPart.ContentType.EndsWith("extended-properties+xml", StringComparison.OrdinalIgnoreCase);
-            if (!rewritten.Contains(outputPart.Uri) && !extendedProperties && !SameBytes(sourcePart, outputPart))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' changed.");
-            }
-
-            if (!outputReachable.Contains(outputPart.Uri) && sourceReachable.Contains(outputPart.Uri))
-            {
-                throw new ExtractVerificationException($"Part '{outputPart.Uri}' is left behind with nothing referring to it.");
             }
         }
     }
@@ -248,12 +251,20 @@ internal static class XlsbExtractVerifier
         }
     }
 
-    private static void CompareNames(XlsbExtractWorkbook source, XlsbExtractWorkbook output, FormulaComparer formulas, SheetExtractionChanges changes)
+    // The output names are the source names in order, less only names local to a removed sheet
+    // or tainted under the source model for this extraction.
+    private static void CompareNames(
+        XlsbExtractWorkbook source,
+        XlsbExtractWorkbook output,
+        FormulaComparer formulas,
+        SheetExtractionChanges changes,
+        ExtractTaintModel sourceModel)
     {
         int next = 0;
         int removed = 0;
-        foreach (XlsbName name in source.Names)
+        for (int index = 0; index < source.Names.Count; index++)
         {
+            XlsbName name = source.Names[index];
             if (next < output.Names.Count && formulas.SameName(name, output.Names[next]))
             {
                 formulas.Compare(
@@ -266,6 +277,11 @@ internal static class XlsbExtractVerifier
                     isCell: false,
                     maskedOffsets: [5]);
                 next++;
+            }
+            else if (!sourceModel.IsNameTainted(index))
+            {
+                throw new ExtractVerificationException(
+                    $"Defined name '{name.Info.Name}' was removed, but it reads only what the output keeps.");
             }
             else
             {
@@ -293,20 +309,22 @@ internal static class XlsbExtractVerifier
             return;
         }
 
-        if (!SameBytes(sourceSheet.Part!, outputSheet.Part))
+        if (!ExtractPackageComparison.SameBytes(sourceSheet.Part!, outputSheet.Part))
         {
             throw new ExtractVerificationException($"Sheet '{sourceSheet.Name}' changed but kept its binary index.");
         }
     }
 
-    // Returns the formulas frozen in the sheet: cells that became values and dropped data tables.
-    private static int CompareWorksheet(
+    // Adds to findings the cells that became values, the dropped data tables and array formulas,
+    // and the first kept data table.
+    private static void CompareWorksheet(
         XlsbSheet sourceSheet,
         XlsbSheet outputSheet,
         byte[][] sourceStrings,
         byte[][] outputStrings,
         HashSet<uint> usedOutputStrings,
         FormulaComparer formulas,
+        CellFindings findings,
         CancellationToken cancellationToken)
     {
         string where = $"sheet '{sourceSheet.Name}'";
@@ -317,7 +335,6 @@ internal static class XlsbExtractVerifier
         bool hasOutput = outputReader.TryRead(out Biff12Record actual);
 
         SharedFormulaStructure structure = new(where);
-        int frozen = 0;
         bool droppedCellMeta = false;
         long count = 0;
         while (sourceReader.TryRead(out Biff12Record expected))
@@ -341,10 +358,13 @@ internal static class XlsbExtractVerifier
                     case XlsbExtractRecords.CellMeta when !droppedCellMeta:
                         droppedCellMeta = true;
                         continue;
-                    case XlsbExtractRecords.SharedFormula or XlsbExtractRecords.ArrayFormula when !droppedCellMeta:
+                    case XlsbExtractRecords.SharedFormula when !droppedCellMeta:
+                        continue;
+                    case XlsbExtractRecords.ArrayFormula when !droppedCellMeta:
+                        findings.FrozeArrayAnchor = true;
                         continue;
                     case XlsbExtractRecords.DataTable when !droppedCellMeta:
-                        frozen++;
+                        findings.DroppedDataTables++;
                         continue;
                 }
             }
@@ -368,7 +388,7 @@ internal static class XlsbExtractVerifier
                     throw new ExtractVerificationException($"In {where}, a formula cell is neither kept nor its saved value.");
                 }
 
-                frozen++;
+                findings.FrozenCells++;
                 frozenCell = true;
             }
             else if (!hasOutput || !sameType)
@@ -407,6 +427,11 @@ internal static class XlsbExtractVerifier
                             throw new ExtractVerificationException($"In {where}, binary record {expected.Type} changed.");
                         }
 
+                        if (expected.Type == XlsbExtractRecords.DataTable)
+                        {
+                            findings.KeptDataTable ??= where;
+                        }
+
                         break;
                 }
             }
@@ -441,7 +466,6 @@ internal static class XlsbExtractVerifier
         }
 
         structure.Finish();
-        return frozen;
     }
 
     // Returns the column formula definitions the output dropped.
@@ -486,27 +510,44 @@ internal static class XlsbExtractVerifier
         return dropped;
     }
 
-    private static void CheckPivotCaches(XlsbExtractWorkbook output, CancellationToken cancellationToken)
+    // Every kept pivot table's cache id resolves in the output's cache list, to the cache part the
+    // source's list named for that id.
+    private static void CheckPivotCaches(XlsbExtractWorkbook source, XlsbExtractWorkbook output, CancellationToken cancellationToken)
     {
-        Dictionary<uint, string?> caches = [];
-        foreach (Biff12Record record in output.Records.Where(record => record.Type == XlsbExtractRecords.BeginPivotCacheId))
-        {
-            caches[record.ReadUInt32(0)] = record.ReadWideString(4, out _);
-        }
-
+        Dictionary<uint, Uri?> sourceCaches = ListedPivotCaches(source);
+        Dictionary<uint, Uri?> outputCaches = ListedPivotCaches(output);
         foreach (XlsbSheet sheet in output.Sheets)
         {
             foreach (PackagePart pivotTable in XlsbPackage.GetRelatedParts(sheet.Part!, XlsbExtractWorkbook.PivotTableRelationship))
             {
                 uint cache = XlsbPivotTables.CacheId(pivotTable, cancellationToken);
-                if (!caches.TryGetValue(cache, out string? relationshipId) || relationshipId is null ||
-                    !output.WorkbookPart.RelationshipExists(relationshipId) ||
-                    XlsbPackage.GetRelatedPart(output.WorkbookPart, relationshipId, XlsbExtractWorkbook.PivotCacheDefinitionRelationship) is null)
+                if (!outputCaches.TryGetValue(cache, out Uri? listed) || listed is null)
                 {
                     throw new ExtractVerificationException($"A pivot table on sheet '{sheet.Name}' uses pivot cache {cache}, which the output does not have.");
                 }
+
+                if (!sourceCaches.TryGetValue(cache, out Uri? before) || before != listed)
+                {
+                    throw new ExtractVerificationException(
+                        $"A pivot table on sheet '{sheet.Name}' uses pivot cache {cache}, which now names another cache than in the source.");
+                }
             }
         }
+    }
+
+    private static Dictionary<uint, Uri?> ListedPivotCaches(XlsbExtractWorkbook workbook)
+    {
+        Dictionary<uint, Uri?> caches = [];
+        foreach (Biff12Record record in workbook.Records.Where(record => record.Type == XlsbExtractRecords.BeginPivotCacheId))
+        {
+            // BrtBeginPivotCacheID (2.4.169): idSx (4), RelID.
+            caches[record.ReadUInt32(0)] = record.ReadWideString(4, out _) is { } relationshipId &&
+                workbook.WorkbookPart.RelationshipExists(relationshipId)
+                    ? XlsbPackage.GetRelatedPart(workbook.WorkbookPart, relationshipId, XlsbExtractWorkbook.PivotCacheDefinitionRelationship)?.Uri
+                    : null;
+        }
+
+        return caches;
     }
 
     private static void CheckViews(XlsbExtractWorkbook output)
@@ -533,38 +574,6 @@ internal static class XlsbExtractVerifier
             : [.. XlsbPackage.ReadAllRecords(part, cancellationToken)
                 .Where(record => record.Type == XlsbExtractRecords.SstItem)
                 .Select(record => record.Data)];
-
-    private static bool SameRelationships(PackageRelationshipCollection source, PackageRelationshipCollection output, bool subset)
-    {
-        static string Describe(PackageRelationship relationship) =>
-            $"{relationship.Id}|{relationship.RelationshipType}|{relationship.TargetUri.OriginalString}|{relationship.TargetMode}";
-
-        HashSet<string> expected = [.. source.Select(Describe)];
-        string[] actual = [.. output.Select(Describe)];
-        return actual.All(expected.Contains) && (subset || actual.Length == expected.Count);
-    }
-
-    private static bool SameBytes(PackagePart source, PackagePart output)
-    {
-        using Stream first = source.GetStream(FileMode.Open, FileAccess.Read);
-        using Stream second = output.GetStream(FileMode.Open, FileAccess.Read);
-        byte[] firstBuffer = new byte[81920];
-        byte[] secondBuffer = new byte[81920];
-        while (true)
-        {
-            int firstRead = first.ReadAtLeast(firstBuffer, firstBuffer.Length, throwOnEndOfStream: false);
-            int secondRead = second.ReadAtLeast(secondBuffer, secondBuffer.Length, throwOnEndOfStream: false);
-            if (firstRead != secondRead || !firstBuffer.AsSpan(0, firstRead).SequenceEqual(secondBuffer.AsSpan(0, secondRead)))
-            {
-                return false;
-            }
-
-            if (firstRead == 0)
-            {
-                return true;
-            }
-        }
-    }
 
     /// <summary>
     /// Re-reads the shared and array formulas of an output sheet on their own, without the
@@ -617,17 +626,70 @@ internal static class XlsbExtractVerifier
                     throw new ExtractVerificationException(
                         $"In {where}, a kept cell shares a formula whose definition was removed or does not cover it.");
                 }
+
+                // A cell that owns a range is that range's anchor; pointing elsewhere makes two
+                // owners of one formula.
+                if (anchor != (memberRow, memberColumn) && ranges.ContainsKey((memberRow, memberColumn)))
+                {
+                    throw new ExtractVerificationException(
+                        $"In {where}, a cell that owns a shared or array formula shares another cell's formula.");
+                }
             }
         }
     }
 
+    /// <summary>What the cell comparison found across the kept worksheets.</summary>
+    private sealed class CellFindings
+    {
+        /// <summary>Gets or sets the formula cells that became their saved values.</summary>
+        public int FrozenCells { get; set; }
+
+        /// <summary>Gets or sets the data-table records dropped.</summary>
+        public int DroppedDataTables { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether an array formula record was dropped.</summary>
+        public bool FrozeArrayAnchor { get; set; }
+
+        /// <summary>Gets or sets where the first kept data table is, if any.</summary>
+        public string? KeptDataTable { get; set; }
+    }
+
     /// <summary>Checks that kept formulas mean in the output what they meant in the source.</summary>
+    /// <param name="spillModel">The output model with every use of the spill operator tainted.</param>
     private sealed class FormulaComparer(
         XlsbExtractWorkbook source,
         XlsbExtractWorkbook output,
         ExtractTaintModel outputModel,
+        ExtractTaintModel spillModel,
         bool[] removedSources)
     {
+        private string? spillUser;
+
+        /// <summary>Fails when a frozen array anchor leaves a spill reference behind.</summary>
+        public void CheckSpill(bool frozeArrayAnchor)
+        {
+            if (frozeArrayAnchor && spillUser is not null)
+            {
+                throw new ExtractVerificationException(
+                    $"In {spillUser}, a kept formula uses the spill operator, but an array formula was frozen and no longer spills.");
+            }
+        }
+
+        /// <summary>Checks a location of the output's XML parts against the output alone.</summary>
+        public void CheckLocation(string where, FormulaLocation location)
+        {
+            if (outputModel.Classify(location.References, location.Sheet).Tainted)
+            {
+                throw new ExtractVerificationException(
+                    $"The {where} reads something the output does not have or another workbook: '{location.Text}'.");
+            }
+
+            if (spillModel.Classify(location.References, location.Sheet).Tainted)
+            {
+                spillUser ??= $"the {where}";
+            }
+        }
+
         public bool SameName(XlsbName sourceName, XlsbName outputName) =>
             string.Equals(sourceName.Info.Name, outputName.Info.Name, StringComparison.Ordinal) &&
             string.Equals(Scope(source, sourceName), Scope(output, outputName), StringComparison.Ordinal);
@@ -704,6 +766,12 @@ internal static class XlsbExtractVerifier
                     {
                         throw new ExtractVerificationException(
                             $"In {where}, a kept formula reads something the output does not have, another workbook, or INDIRECT.");
+                    }
+
+                    // Directly or through a defined name.
+                    if (spillModel.Classify(references, outputSheet).Tainted)
+                    {
+                        spillUser ??= where;
                     }
                 }
             }

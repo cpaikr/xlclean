@@ -113,7 +113,10 @@ files, without modifying source workbooks or overwriting earlier outputs.
   read a removed sheet, another workbook, or a removed name becomes its saved
   value, and a non-cell location (conditional format, validation, chart,
   control, pivot table) that reads one fails the file, because it cannot be
-  frozen.
+  frozen. The one exception is `INDIRECT` or a sheet-set function inside a
+  conditional format or validation: its target cannot be resolved either, so
+  it stays and is counted in a warning. A spill reference (`A1#`) freezes,
+  or fails such a location, whenever any array formula freezes.
 - Windows is required only for the graphical app. The conversion engine and
   command-line workflow remain independently testable.
 - The CLI is a versioned process API. Stdout is one newline-terminated JSON

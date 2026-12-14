@@ -55,6 +55,9 @@ internal sealed class OpenXmlExtractWorkbook
     public static readonly XNamespace Main = OpenXmlStyleReader.MainNamespace;
     public static readonly XNamespace Relationships = RelationshipNamespace;
 
+    /// <summary>The Excel 2013 SpreadsheetML extension namespace ([MS-XLSX] 2.6, x15).</summary>
+    public static readonly XNamespace X15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+
     private OpenXmlExtractWorkbook(
         PackagePart workbookPart,
         XDocument document,
@@ -143,7 +146,7 @@ internal sealed class OpenXmlExtractWorkbook
 
             names.Add(new OpenXmlDefinedName(
                 element,
-                new DefinedNameInfo(name, localSheet, OpenXmlFormulaScanner.Scan(element.Value))));
+                new DefinedNameInfo(name, localSheet, OpenXmlFormulaScanner.Scan(element.Value, definedName: true))));
         }
 
         List<OpenXmlTable> tables = [];
@@ -174,7 +177,7 @@ internal sealed class OpenXmlExtractWorkbook
     }
 
     /// <summary>Builds the taint model for removing <paramref name="removedSheets"/>.</summary>
-    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets)
+    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false)
     {
         List<TableInfo> tables = [];
         foreach (OpenXmlTable table in Tables)
@@ -190,22 +193,31 @@ internal sealed class OpenXmlExtractWorkbook
             [.. Sheets.Select(sheet => sheet.Name)],
             removedSheets,
             [.. Names.Select(name => name.Info)],
-            tables);
+            tables,
+            spillAnchorsFrozen);
     }
+
+    /// <summary>The source URI of the package root's relationships.</summary>
+    public static Uri PackageRoot { get; } = new("/", UriKind.Relative);
 
     /// <summary>
     /// Every part reachable from the package root over internal relationships, by URI.
     /// </summary>
-    public static HashSet<Uri> ReachableParts(Package package)
+    /// <param name="package">The package to walk.</param>
+    /// <param name="skip">
+    /// Relationships not to follow, by the URI of the part that holds them (<see cref="PackageRoot"/>
+    /// for the root) and their id.
+    /// </param>
+    public static HashSet<Uri> ReachableParts(Package package, IReadOnlySet<(Uri Source, string Id)>? skip = null)
     {
         HashSet<Uri> reachable = [];
         Queue<PackageRelationship> pending = new(package.GetRelationships());
-        Queue<Uri> sources = new(pending.Select(_ => new Uri("/", UriKind.Relative)));
+        Queue<Uri> sources = new(pending.Select(_ => PackageRoot));
         while (pending.Count > 0)
         {
             PackageRelationship relationship = pending.Dequeue();
             Uri source = sources.Dequeue();
-            if (relationship.TargetMode != TargetMode.Internal)
+            if (relationship.TargetMode != TargetMode.Internal || skip?.Contains((source, relationship.Id)) == true)
             {
                 continue;
             }

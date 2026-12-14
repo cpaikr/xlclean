@@ -23,6 +23,12 @@ using System.Text;
 /// and fails the file for any other location. Called identifiers are reported as name candidates
 /// too, because a LAMBDA defined name is called like a function.
 /// </para>
+/// <para>
+/// The spill operator is reported in both forms: <c>_xlfn.ANCHORARRAY(A1)</c>, as Excel stores it
+/// in every part, and <c>A1#</c>. A defined name's definition may also start a reference with a
+/// bare <c>!</c> (<c>!$A$1</c>), which means the sheet the name is used on and carries no sheet
+/// qualifier; it is accepted there only.
+/// </para>
 /// </remarks>
 internal static class OpenXmlFormulaScanner
 {
@@ -69,10 +75,12 @@ internal static class OpenXmlFormulaScanner
         "GET.DEF",
     };
 
-    public static FormulaReferences Scan(string formula)
+    /// <param name="formula">The formula text as stored.</param>
+    /// <param name="definedName">Whether the text is a defined name's definition.</param>
+    public static FormulaReferences Scan(string formula, bool definedName = false)
     {
         ArgumentNullException.ThrowIfNull(formula);
-        return new Scanner(formula).Run();
+        return new Scanner(formula, definedName).Run();
     }
 
     internal static bool IsCellReference(string word)
@@ -151,7 +159,7 @@ internal static class OpenXmlFormulaScanner
         return true;
     }
 
-    private sealed class Scanner(string text)
+    private sealed class Scanner(string text, bool definedName)
     {
         private readonly FormulaReferences.Builder result = new();
         private int position;
@@ -187,6 +195,7 @@ internal static class OpenXmlFormulaScanner
                     return SkipString();
                 case '#' when wasReference:
                     // The spill operator: A1# or Name#.
+                    result.MarkSpill();
                     position++;
                     return true;
                 case '#':
@@ -195,6 +204,8 @@ internal static class OpenXmlFormulaScanner
                     return QuotedPrefix();
                 case '[':
                     return Bracket();
+                case '!' when definedName:
+                    return CurrentSheetReference();
                 case '{' or '}' or ',' or ';' or '(' or ')' or '+' or '-' or '*' or '/' or '^' or '&' or '=' or '<' or '>' or '%' or ':' or '@':
                     position++;
                     return true;
@@ -289,11 +300,33 @@ internal static class OpenXmlFormulaScanner
                     result.MarkIndirect();
                 }
 
+                if (function.Equals("ANCHORARRAY", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.MarkSpill();
+                }
+
                 result.AddName(new NameReference(null, word));
                 return true;
             }
 
             return Classify(word, null, external: false);
+        }
+
+        // At '!' in a defined name: "!$A$1" or "!A:A" reads the sheet the name is used on. Only a
+        // cell, column, or row reference may follow; the rest of a range is read as usual.
+        private bool CurrentSheetReference()
+        {
+            position++;
+            if (Peek is not { } next || !IsWordCharacter(next))
+            {
+                return false;
+            }
+
+            string word = ReadWord();
+            return (IsCellReference(word) ||
+                    (IsColumn(word) && Peek == ':' && TryConsumeRangeEnd(IsColumn)) ||
+                    (IsRow(word) && Peek == ':' && TryConsumeRangeEnd(IsRow))) &&
+                MarkReference();
         }
 
         // At ':' after a word: "First:Last!" is a 3-D prefix; anything else is a range operator

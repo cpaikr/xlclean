@@ -65,9 +65,16 @@ internal sealed class XlsbExtractWorkbook
 
     private const uint WorkbookScope = uint.MaxValue;
 
+    // Excel writes the spill operator A1# as PtgName to this hidden future-function name, the
+    // reference, and PtgFuncVar(2, 0x00FF) (Excel 16, 2026-12-14). The name itself is #NAME?.
+    private const string SpillFunction = "_xlfn.ANCHORARRAY";
+
     // SHEET and SHEETS reach the formula grammar only as future-function names.
     private static readonly HashSet<string> SheetDependentFutureFunctions =
         new(["_xlfn.SHEET", "_xlfn.SHEETS"], StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<uint, XlsbTable> tablesById;
+    private readonly HashSet<int> spillFunctionNames;
 
     private XlsbExtractWorkbook(
         PackagePart workbookPart,
@@ -76,7 +83,9 @@ internal sealed class XlsbExtractWorkbook
         IReadOnlyList<XlsbName> names,
         IReadOnlyList<XlsbSupportingLink> supportingLinks,
         IReadOnlyList<XlsbXti> xtis,
-        IReadOnlyList<XlsbTable> tables)
+        IReadOnlyList<XlsbTable> tables,
+        Dictionary<uint, XlsbTable> tablesById,
+        HashSet<int> spillFunctionNames)
     {
         WorkbookPart = workbookPart;
         Records = records;
@@ -85,6 +94,8 @@ internal sealed class XlsbExtractWorkbook
         SupportingLinks = supportingLinks;
         Xtis = xtis;
         Tables = tables;
+        this.tablesById = tablesById;
+        this.spillFunctionNames = spillFunctionNames;
     }
 
     public PackagePart WorkbookPart { get; }
@@ -191,10 +202,20 @@ internal sealed class XlsbExtractWorkbook
             }
         }
 
-        if (tables.GroupBy(table => table.ListId).Any(group => group.Count() > 1))
+        Dictionary<uint, XlsbTable> tablesById = [];
+        foreach (XlsbTable table in tables)
         {
-            throw new InvalidDataException("Two tables of the workbook share an identifier.");
+            if (!tablesById.TryAdd(table.ListId, table))
+            {
+                throw new InvalidDataException("Two tables of the workbook share an identifier.");
+            }
         }
+
+        // Zero-based positions of the spill function's name, which PtgName indices one-based name.
+        HashSet<int> spillFunctionNames = [.. nameRecords
+            .Select((name, index) => (name, index))
+            .Where(pair => pair.name.Scope == WorkbookScope && string.Equals(pair.name.Name, SpillFunction, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.index)];
 
         XlsbExtractWorkbook workbook = new(
             workbookPart,
@@ -203,7 +224,9 @@ internal sealed class XlsbExtractWorkbook
             [],
             supportingLinks.AsReadOnly(),
             (xtis ?? []).AsReadOnly(),
-            tables.AsReadOnly());
+            tables.AsReadOnly(),
+            tablesById,
+            spillFunctionNames);
 
         List<XlsbName> names = [];
         foreach ((int recordIndex, uint _, uint scope, string name, XlsbFormulaSpan formula) in nameRecords)
@@ -230,7 +253,9 @@ internal sealed class XlsbExtractWorkbook
             names.AsReadOnly(),
             workbook.SupportingLinks,
             workbook.Xtis,
-            workbook.Tables);
+            workbook.Tables,
+            tablesById,
+            spillFunctionNames);
     }
 
     /// <summary>
@@ -264,7 +289,7 @@ internal sealed class XlsbExtractWorkbook
     }
 
     /// <summary>Builds the taint model for removing <paramref name="removedSheets"/>.</summary>
-    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets)
+    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false)
     {
         List<TableInfo> tables = [];
         foreach (XlsbTable table in Tables)
@@ -280,7 +305,8 @@ internal sealed class XlsbExtractWorkbook
             [.. Sheets.Select(sheet => sheet.Name)],
             removedSheets,
             [.. Names.Select(name => name.Info)],
-            tables);
+            tables,
+            spillAnchorsFrozen);
     }
 
     /// <summary>
@@ -304,7 +330,7 @@ internal sealed class XlsbExtractWorkbook
     }
 
     /// <summary>The table a PtgList names, by BrtBeginList.idList.</summary>
-    public XlsbTable? FindTable(uint listId) => Tables.FirstOrDefault(table => table.ListId == listId);
+    public XlsbTable? FindTable(uint listId) => tablesById.GetValueOrDefault(listId);
 
     /// <summary>Gets a value indicating whether an Xti names real sheets of this workbook.</summary>
     public bool IsSheetRange(int first, int last) => first >= 0 && last >= 0 && first < Sheets.Count && last < Sheets.Count;
@@ -379,6 +405,10 @@ internal sealed class XlsbExtractWorkbook
             }
 
             builder.AddNameIndex((int)token.NameIndex - 1);
+            if (spillFunctionNames.Contains((int)token.NameIndex - 1))
+            {
+                builder.MarkSpill();
+            }
         }
 
         if (tokens.CallsSheetDependentFunction)
