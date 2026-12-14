@@ -204,6 +204,127 @@ public sealed class ExtractTaintModelTests
         Assert.IsTrue(source.SpansSheetMissingFrom(OpenXmlFormulaScanner.Scan("SUM(Jan:Nowhere!A1)"), output));
     }
 
+    [TestMethod]
+    [DataRow("Jan!B2:C3", false, DisplayName = "inside")]
+    [DataRow("Jan!$D$9", false, DisplayName = "corner")]
+    [DataRow("Jan!A1", true, DisplayName = "outside")]
+    [DataRow("SUM(Jan!C3:E9)", true, DisplayName = "crossing")]
+    [DataRow("Jan!B:B", true, DisplayName = "whole column")]
+    [DataRow("Jan!2:2", true, DisplayName = "whole row")]
+    [DataRow("Mar!A1048576", false, DisplayName = "sheet not limited")]
+    [DataRow("SUM(Jan:Mar!C3)", false, DisplayName = "3-D span inside")]
+    [DataRow("SUM(Jan:Mar!Z1)", true, DisplayName = "3-D span outside on its limited sheet")]
+    [DataRow("SUM(Mar:Jan!Z1)", true, DisplayName = "3-D span written backwards")]
+    [DataRow("OFFSET(Jan!B2,0,0)", true, DisplayName = "OFFSET")]
+    [DataRow("SUM(Jan!B2:INDEX(Jan!B:B,3))", true, DisplayName = "computed range")]
+    [DataRow("Mar!A1+OFFSET(Mar!A1,1,1)", true, DisplayName = "OFFSET on any sheet while one is limited")]
+    public void ReferencesMustStayInsideALimitedSheetsRange(string formula, bool tainted)
+    {
+        ExtractTaintModel model = LimitedModel();
+
+        Assert.AreEqual(tainted, model.Classify(OpenXmlFormulaScanner.Scan(formula), 3).Tainted, formula);
+    }
+
+    [TestMethod]
+    public void UnqualifiedReferencesAreJudgedOnTheirOwnSheet()
+    {
+        ExtractTaintModel model = LimitedModel();
+
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("B2+D9"), 0).Tainted);
+        Assert.IsTrue(model.Classify(OpenXmlFormulaScanner.Scan("A1"), 0).Tainted);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("A1"), 3).Tainted, "Summary is not limited.");
+    }
+
+    [TestMethod]
+    public void WithoutALimitedSheetNoRangeRuleApplies()
+    {
+        ExtractTaintModel model = Model(removed: [1]);
+
+        Assert.IsFalse(model.HasLimitedSheets);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("OFFSET(Jan!A1,1,1)+SUM(A1:INDEX(B:B,2))"), 3).Tainted);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("Jan!A1"), 3, shift: null).Tainted);
+        Assert.IsFalse(model.ClassifyDefinedName(OpenXmlFormulaScanner.Scan("!A1", definedName: true), null).Tainted);
+    }
+
+    [TestMethod]
+    public void ARangeMustBeOnAKeptSheet()
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => new ExtractTaintModel(Sheets, [1], [], [], keptRanges: new Dictionary<int, CellArea> { [1] = CellArea.Parse("A1") }));
+    }
+
+    [TestMethod]
+    public void ShiftedRelativeReferencesAreBoundedByTheirHull()
+    {
+        ExtractTaintModel model = LimitedModel();
+        FormulaReferences relative = OpenXmlFormulaScanner.Scan("Jan!B2");
+        FormulaReferences mixed = OpenXmlFormulaScanner.Scan("Jan!$B2");
+
+        // A group over C3:C9 whose master is C3 reads B2 down to B8.
+        Assert.IsFalse(model.Classify(relative, 3, ReferenceShift.Over(CellArea.Parse("C3:C9"), 3, 3)).Tainted);
+
+        // One more row reads B9 and B10: outside.
+        Assert.IsTrue(model.Classify(relative, 3, ReferenceShift.Over(CellArea.Parse("C3:C11"), 3, 3)).Tainted);
+
+        // Spreading right moves only relative columns.
+        Assert.IsTrue(model.Classify(relative, 3, ReferenceShift.Over(CellArea.Parse("C3:F3"), 3, 3)).Tainted);
+        Assert.IsFalse(model.Classify(mixed, 3, ReferenceShift.Over(CellArea.Parse("C3:F3"), 3, 3)).Tainted);
+
+        // Unknown shift: a relative reference to a limited sheet taints, a fixed one does not.
+        Assert.IsTrue(model.Classify(relative, 3, shift: null).Tainted);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("Jan!$B$2"), 3, shift: null).Tainted);
+    }
+
+    [TestMethod]
+    public void AShiftPastTheSheetEdgeTaints()
+    {
+        ExtractTaintModel model = new(
+            Sheets,
+            [1],
+            [],
+            [],
+            keptRanges: new Dictionary<int, CellArea> { [0] = CellArea.Parse("A1:XFD1048576") });
+
+        // A master in row 2 reading the row above, shared up to row 1, would read row 0, which wraps.
+        Assert.IsTrue(model.Classify(OpenXmlFormulaScanner.Scan("Jan!A1"), 3, ReferenceShift.Over(CellArea.Parse("A1:A2"), 2, 1)).Tainted);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("Jan!A1"), 3, ReferenceShift.Over(CellArea.Parse("A2:A3"), 2, 1)).Tainted);
+        Assert.IsTrue(model.Classify(OpenXmlFormulaScanner.Scan("Jan!XFD1"), 3, ReferenceShift.Over(CellArea.Parse("A1:B1"), 1, 1)).Tainted);
+    }
+
+    [TestMethod]
+    public void AListShiftCoversBothCandidateAnchors()
+    {
+        // The first area's top-left is C5, the bounding box's B2.
+        ReferenceShift shift = ReferenceShift.OverList([CellArea.Parse("C5:C6"), CellArea.Parse("B2")]);
+
+        Assert.AreEqual(new ReferenceShift(-3, 4, -1, 1), shift);
+    }
+
+    [TestMethod]
+    [DataRow("Jan!$B$2", false, DisplayName = "fixed inside")]
+    [DataRow("Jan!$A$1", true, DisplayName = "fixed outside")]
+    [DataRow("Jan!B2", true, DisplayName = "relative to a limited sheet")]
+    [DataRow("Mar!B2", false, DisplayName = "relative to a sheet not limited")]
+    [DataRow("!$B$2", true, DisplayName = "bare sheet mark")]
+    public void NamesFollowTheRangeRules(string definition, bool tainted)
+    {
+        ExtractTaintModel model = LimitedModel(Name("Value", definition));
+
+        Assert.AreEqual(tainted, model.IsNameTainted(0), definition);
+        Assert.AreEqual(tainted, model.Classify(OpenXmlFormulaScanner.Scan("Value*2"), 3).Tainted, definition);
+        Assert.AreEqual(tainted, model.ClassifyDefinedName(OpenXmlFormulaScanner.Scan(definition, definedName: true), null).Tainted, definition);
+    }
+
+    [TestMethod]
+    public void TaintFromARangeSpreadsThroughNames()
+    {
+        ExtractTaintModel model = LimitedModel(Name("Base", "Jan!$A$1"), Name("Top", "Base+1"));
+
+        Assert.IsTrue(model.IsNameTainted(1));
+    }
+
+    private static ExtractTaintModel LimitedModel(params DefinedNameInfo[] names) =>
+        new(Sheets, [], names, [], keptRanges: new Dictionary<int, CellArea> { [0] = CellArea.Parse("B2:D9") });
+
     private static ExtractTaintModel Model(int[] removed, params DefinedNameInfo[] names) =>
         new(Sheets, removed, names, []);
 

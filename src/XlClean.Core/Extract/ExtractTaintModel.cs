@@ -34,6 +34,74 @@ internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect, b
 }
 
 /// <summary>
+/// How far the relative coordinates of a formula move between the cells it applies to: the
+/// smallest and largest row and column offset from the cell its text is written for.
+/// </summary>
+/// <remarks>
+/// A cell formula is written for its own cell (<see cref="None"/>). A shared formula is written
+/// for its defining cell and applies to the group's range, and a conditional format or a
+/// validation to its range list. A relative coordinate shifted by both extremes bounds every cell
+/// it reads in between, because shifting is linear.
+/// </remarks>
+internal sealed record ReferenceShift
+{
+    /// <exception cref="ArgumentException">A smallest offset is larger than its largest.</exception>
+    public ReferenceShift(int minimumRow, int maximumRow, int minimumColumn, int maximumColumn)
+    {
+        if (minimumRow > maximumRow || minimumColumn > maximumColumn)
+        {
+            throw new ArgumentException("A smallest offset cannot be larger than the largest.");
+        }
+
+        MinimumRow = minimumRow;
+        MaximumRow = maximumRow;
+        MinimumColumn = minimumColumn;
+        MaximumColumn = maximumColumn;
+    }
+
+    /// <summary>Gets the shift of a formula written for the one cell it is in.</summary>
+    public static ReferenceShift None { get; } = new(0, 0, 0, 0);
+
+    public int MinimumRow { get; }
+
+    public int MaximumRow { get; }
+
+    public int MinimumColumn { get; }
+
+    public int MaximumColumn { get; }
+
+    /// <summary>The shift of a formula written for <paramref name="anchor"/> that applies to every cell of <paramref name="cells"/>.</summary>
+    public static ReferenceShift Over(CellArea cells, int anchorRow, int anchorColumn)
+    {
+        ArgumentNullException.ThrowIfNull(cells);
+        return new(cells.FirstRow - anchorRow, cells.LastRow - anchorRow, cells.FirstColumn - anchorColumn, cells.LastColumn - anchorColumn);
+    }
+
+    /// <summary>
+    /// The shift of a conditional format's or a validation's formulas over its range list. Which
+    /// cell anchors a list of several areas is not confirmed, so both candidates count: the
+    /// top-left cell of the first area and the top-left cell of the list's bounding box.
+    /// </summary>
+    public static ReferenceShift OverList(IReadOnlyList<CellArea> areas)
+    {
+        ArgumentNullException.ThrowIfNull(areas);
+        CellArea hull = CellArea.Hull(areas);
+        return Over(hull, areas[0].FirstRow, areas[0].FirstColumn).Union(Over(hull, hull.FirstRow, hull.FirstColumn));
+    }
+
+    /// <summary>The smallest shift that covers both.</summary>
+    public ReferenceShift Union(ReferenceShift other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return new(
+            Math.Min(MinimumRow, other.MinimumRow),
+            Math.Max(MaximumRow, other.MaximumRow),
+            Math.Min(MinimumColumn, other.MinimumColumn),
+            Math.Max(MaximumColumn, other.MaximumColumn));
+    }
+}
+
+/// <summary>
 /// The format-independent rules that decide which formulas still read only what the output keeps.
 /// </summary>
 /// <remarks>
@@ -59,6 +127,16 @@ internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect, b
 /// is removed. Like INDIRECT they do not taint a defined name: the name stays, and every formula
 /// that uses it freezes.
 /// </para>
+/// <para>
+/// A kept sheet may be limited to a kept range (plans/extract-range.md). Then a reference taints
+/// unless every cell it covers on a limited sheet is in that sheet's range, on its own sheet, on
+/// another sheet, and on each sheet of a 3-D span; a reference to a kept sheet that is not limited
+/// is always inside. While any sheet is limited, <c>OFFSET</c> and a computed range operand taint
+/// too, since their extent is not written in the formula. A relative coordinate shifted past the
+/// sheet edge taints. A defined name has no cell of its own, so a relative reference to a limited
+/// sheet in it taints, and an unqualified or bare <c>!</c> reference taints while any sheet is
+/// limited. Without a limited sheet none of these rules applies.
+/// </para>
 /// </remarks>
 internal sealed class ExtractTaintModel
 {
@@ -70,6 +148,7 @@ internal sealed class ExtractTaintModel
     private readonly bool[] indirectNames;
     private readonly bool[] userFunctionNames;
     private readonly bool userFunctionsRemoved;
+    private readonly CellArea?[] keptRanges;
 
     /// <param name="sheetNames">Every sheet of the workbook, in workbook order.</param>
     /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
@@ -82,6 +161,7 @@ internal sealed class ExtractTaintModel
     /// <param name="userFunctionsRemoved">
     /// Whether the VBA project is removed, so a call to a function Excel does not define freezes.
     /// </param>
+    /// <param name="keptRanges">The kept range of each limited sheet, by workbook position; none by default.</param>
     /// <exception cref="InvalidDataException">Two sheets share a name, or a position is out of range.</exception>
     public ExtractTaintModel(
         IReadOnlyList<string> sheetNames,
@@ -89,7 +169,8 @@ internal sealed class ExtractTaintModel
         IReadOnlyList<DefinedNameInfo> names,
         IReadOnlyList<TableInfo> tableInfos,
         bool spillAnchorsFrozen = false,
-        bool userFunctionsRemoved = false)
+        bool userFunctionsRemoved = false,
+        IReadOnlyDictionary<int, CellArea>? keptRanges = null)
     {
         ArgumentNullException.ThrowIfNull(sheetNames);
         ArgumentNullException.ThrowIfNull(removedSheets);
@@ -111,6 +192,18 @@ internal sealed class ExtractTaintModel
         foreach (int sheet in removedSheets)
         {
             removed[CheckSheet(sheet)] = true;
+        }
+
+        this.keptRanges = new CellArea?[sheetNames.Count];
+        foreach ((int sheet, CellArea range) in keptRanges ?? new Dictionary<int, CellArea>())
+        {
+            if (removed[CheckSheet(sheet)])
+            {
+                throw new ArgumentException($"Sheet position {sheet} is removed, so it cannot be limited to a range.", nameof(keptRanges));
+            }
+
+            this.keptRanges[sheet] = range ?? throw new ArgumentException("A kept range cannot be null.", nameof(keptRanges));
+            HasLimitedSheets = true;
         }
 
         Names = names;
@@ -149,6 +242,12 @@ internal sealed class ExtractTaintModel
 
     /// <summary>Gets a value indicating whether every use of the spill operator is tainted.</summary>
     public bool SpillAnchorsFrozen { get; }
+
+    /// <summary>Gets a value indicating whether any kept sheet is limited to a range.</summary>
+    public bool HasLimitedSheets { get; }
+
+    /// <summary>Gets the kept range of the sheet at <paramref name="position"/>; null when the sheet is not limited.</summary>
+    public CellArea? KeptRange(int position) => keptRanges[position];
 
     /// <summary>Gets a value indicating whether the defined name at <paramref name="index"/> is deleted.</summary>
     public bool IsNameTainted(int index) => taintedNames[index];
@@ -195,10 +294,32 @@ internal sealed class ExtractTaintModel
     /// The sheet the formula is on, which local names resolve against; null for a workbook-level
     /// name's definition.
     /// </param>
-    public FormulaTaint Classify(FormulaReferences references, int? contextSheet)
+    public FormulaTaint Classify(FormulaReferences references, int? contextSheet) =>
+        Classify(references, contextSheet, ReferenceShift.None);
+
+    /// <summary>Judges a formula located on <paramref name="contextSheet"/> whose relative coordinates move.</summary>
+    /// <param name="references">What the formula reads.</param>
+    /// <param name="contextSheet">The sheet the formula is on, which its unqualified references and local names mean.</param>
+    /// <param name="shift">
+    /// How far its relative coordinates move over the cells it applies to; null when that is not
+    /// known, so a relative coordinate on a limited sheet taints.
+    /// </param>
+    public FormulaTaint Classify(FormulaReferences references, int? contextSheet, ReferenceShift? shift)
     {
         ArgumentNullException.ThrowIfNull(references);
-        return Evaluate(references, contextSheet);
+        return Evaluate(references, contextSheet, shift, definedName: false);
+    }
+
+    /// <summary>
+    /// Judges a defined name's definition by the same rules the model applies to the workbook's
+    /// own names, for a name the model was not built with (the verifier's output-side check).
+    /// </summary>
+    /// <param name="references">What the definition reads.</param>
+    /// <param name="localSheet">The sheet the name is local to; null for a workbook-level name.</param>
+    public FormulaTaint ClassifyDefinedName(FormulaReferences references, int? localSheet)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        return Evaluate(references, localSheet, shift: null, definedName: true);
     }
 
     /// <summary>
@@ -261,7 +382,7 @@ internal sealed class ExtractTaintModel
                     continue;
                 }
 
-                FormulaTaint taint = Evaluate(Names[index].References, Names[index].LocalSheet);
+                FormulaTaint taint = Evaluate(Names[index].References, Names[index].LocalSheet, shift: null, definedName: true);
                 if (taint.Tainted && !taintedNames[index])
                 {
                     taintedNames[index] = true;
@@ -283,9 +404,12 @@ internal sealed class ExtractTaintModel
         }
     }
 
-    private FormulaTaint Evaluate(FormulaReferences references, int? contextSheet)
+    // A defined name's relative coordinates have no cell of their own (shift is null), and its
+    // unqualified references mean whatever sheet it is used on.
+    private FormulaTaint Evaluate(FormulaReferences references, int? contextSheet, ReferenceShift? shift, bool definedName)
     {
-        bool tainted = references.IsUnreadable || references.ReadsExternalWorkbook || (SpillAnchorsFrozen && references.UsesSpill);
+        bool tainted = references.IsUnreadable || references.ReadsExternalWorkbook || (SpillAnchorsFrozen && references.UsesSpill) ||
+            (HasLimitedSheets && ReadsOutsideKeptRanges(references, definedName ? null : contextSheet, shift));
         bool indirect = references.CallsIndirect;
         bool userFunction = userFunctionsRemoved && references.CallsUserFunction;
 
@@ -321,6 +445,82 @@ internal sealed class ExtractTaintModel
         }
 
         return new FormulaTaint(tainted, indirect, userFunction);
+    }
+
+    // Whether a reference may read a cell outside a limited sheet's kept range. A span that names
+    // a missing or removed sheet is SpanIsTainted's, so it is passed over here.
+    private bool ReadsOutsideKeptRanges(FormulaReferences references, int? unqualifiedSheet, ReferenceShift? shift)
+    {
+        if (references.CallsOffset || references.UsesComputedRange)
+        {
+            return true;
+        }
+
+        foreach (AreaReference area in references.Areas)
+        {
+            if (area.Sheet is not { } span)
+            {
+                if (unqualifiedSheet is not int sheet || !IsInside(sheet, area, shift))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (FindSheet(span.First) is not int first || FindSheet(span.Last ?? span.First) is not int last)
+            {
+                continue;
+            }
+
+            for (int position = Math.Min(first, last); position <= Math.Max(first, last); position++)
+            {
+                if (!IsInside(position, area, shift))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsInside(int sheet, AreaReference area, ReferenceShift? shift)
+    {
+        if (keptRanges[sheet] is not { } range)
+        {
+            return true;
+        }
+
+        if (shift is null && area.HasRelativeCoordinate)
+        {
+            return false;
+        }
+
+        ReferenceShift moves = shift ?? ReferenceShift.None;
+        (int firstRow, int lastRow) = Bounds(area.First.Row, area.First.RowRelative, area.Last.Row, area.Last.RowRelative, moves.MinimumRow, moves.MaximumRow);
+        (int firstColumn, int lastColumn) = Bounds(
+            area.First.Column,
+            area.First.ColumnRelative,
+            area.Last.Column,
+            area.Last.ColumnRelative,
+            moves.MinimumColumn,
+            moves.MaximumColumn);
+
+        // Past the sheet edge Excel wraps the coordinate around, which this model does not follow.
+        return firstRow >= 1 && lastRow <= CellArea.MaximumRow && firstColumn >= 1 && lastColumn <= CellArea.MaximumColumn &&
+            range.Contains(new CellArea(firstRow, firstColumn, lastRow, lastColumn));
+    }
+
+    // The lowest and highest value two corner coordinates take over every shift; a fixed
+    // coordinate does not move.
+    private static (int First, int Last) Bounds(int first, bool firstRelative, int last, bool lastRelative, int minimum, int maximum)
+    {
+        int firstLow = firstRelative ? first + minimum : first;
+        int firstHigh = firstRelative ? first + maximum : first;
+        int lastLow = lastRelative ? last + minimum : last;
+        int lastHigh = lastRelative ? last + maximum : last;
+        return (Math.Min(firstLow, lastLow), Math.Max(firstHigh, lastHigh));
     }
 
     private bool SpanIsTainted(SheetSpan span)
