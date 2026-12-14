@@ -274,6 +274,10 @@ the code. All of them freeze or fail more, never less.
   rejects them too.
 - **Cell watches and scenarios in `.xlsb`** fail as unknown records on every
   sheet, limited or not, so their table rows apply to `.xlsx` only.
+- **Fail closed in `.xlsb`**: an auto filter, sort state, conditional format,
+  or sparkline group may hold only its own family of records, FRT and
+  `BrtACBegin` groups, and uids. Any other record inside one, such as a
+  hyperlink, fails the file, since the group is placed by its own records.
 - **`.xlsb` coordinates**: a coordinate the walker cannot place is reported
   as an unknown value no kept range contains, so it taints. Where Excel's
   form is not confirmed, a token is judged in both readings, as an offset

@@ -115,6 +115,25 @@ internal static class XlsbKeptRange
         [XlsbExtractRecords.BeginSparklineGroups] = (XlsbExtractRecords.EndSparklineGroups, XlsbRangeContent.RequiredInside),
     };
 
+    // The record types each group judged whole may hold, besides FRT and BrtACBegin groups and
+    // uids. A group is placed by its own records alone, so any other record inside it, such as a
+    // hyperlink the grammar puts outside an auto filter, would escape its own placement; it fails
+    // the file. Auto filter: BrtBeginAFilter to BrtAFilterDateGroupItem (161-175),
+    // BrtBeginCustomFilters14 and BrtCustomFilter14, and the sort state Excel writes in it. Sort
+    // state: BrtBeginSortState, BrtEndSortState, BrtBeginSortCond, BrtEndSortCond, and their 2010
+    // forms. Conditional format: its rules, color scales, data bars, icon sets, thresholds,
+    // colors, and BrtCFRuleExt. Excel 2010 conditional format: the same records in their 2010
+    // forms and BrtCFIcon. Sparkline groups: the groups, their sparklines, and their colors.
+    private static readonly Dictionary<int, HashSet<int>> GroupMembers = new()
+    {
+        [XlsbExtractRecords.BeginAutoFilter] =
+            [161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 1178, 1180, 530, 531, 532, 533, 1152, 1153],
+        [XlsbExtractRecords.BeginSortState] = [530, 531, 532, 533, 1152, 1153],
+        [XlsbExtractRecords.BeginConditionalFormatting] = [461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 564, 1146],
+        [XlsbExtractRecords.BeginConditionalFormatting14] = [1046, 1047, 1048, 1049, 1050, 1051, 1052, 1055, 1112, 1155, 1156, 1157, 1158],
+        [XlsbExtractRecords.BeginSparklineGroups] = [1058, 1059, 1041, 1042, 1043, 1056, 1057, 1055],
+    };
+
     /// <summary>
     /// Places every record of a limited sheet's stream: cell-table records are outside when their
     /// cell or row is, by the rules in the remarks; every other record is reported as inside, for
@@ -596,7 +615,18 @@ internal static class XlsbKeptRange
                 }
                 while (depth > 0);
 
-                units.Add(new XlsbUnit(group.Kind, [.. records.Skip(first).Take(index - first)], []));
+                List<Biff12Record> members = [.. records.Skip(first).Take(index - first)];
+                foreach (Biff12Record member in members)
+                {
+                    if (!GroupMembers[record.Type].Contains(member.Type) &&
+                        member.Type is not (XlsbExtractRecords.FrtBegin or XlsbExtractRecords.FrtEnd or
+                            XlsbExtractRecords.AlternateContentBegin or XlsbExtractRecords.AlternateContentEnd or XlsbExtractRecords.Uid))
+                    {
+                        throw UnplacedRecord(sheetName, member.Type);
+                    }
+                }
+
+                units.Add(new XlsbUnit(group.Kind, members, []));
                 continue;
             }
 

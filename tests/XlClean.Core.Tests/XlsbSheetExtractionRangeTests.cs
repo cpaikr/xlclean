@@ -505,6 +505,26 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    public async Task AHyperlinkInsideAnAutoFilterGroupFails()
+    {
+        // The worksheet grammar puts hyperlinks outside the auto filter, whose placement reads only
+        // filter and sort records; one inside it would escape its own placement.
+        string input = Copy(Content + ".xlsb", testDirectory);
+        Biff12Record hyperlink = Records(input, SheetUri(input, "Link")).First(record => record.Type == XlsbExtractRecords.HLink);
+        Edit(input, SheetUri(input, "Filter"), records =>
+        {
+            records.Insert(records.FindIndex(record => record.Type == XlsbExtractRecords.EndAutoFilter), hyperlink);
+            return records;
+        });
+
+        SheetExtractionFileResult result = await Extract(input, ["Filter", "Other"], ("Filter", "C3:F6"));
+
+        Assert.AreEqual(WorkbookFailureKind.UnsupportedWorkbookContent, result.FailureKind, result.ErrorMessage);
+        StringAssert.Contains(result.ErrorMessage, $"binary record type {XlsbExtractRecords.HLink}, which this tool cannot place");
+        Assert.IsNull(result.OutputPath);
+    }
+
+    [TestMethod]
     public async Task AnUnknownRecordFailsALimitedSheet()
     {
         string input = Copy(Range + ".xlsb", testDirectory);
