@@ -198,6 +198,47 @@ public sealed class ProcessContractTests
     }
 
     [TestMethod]
+    public async Task ExtractKeepsARangeAndReportsTheCellsItRemoved()
+    {
+        string input = Path.Combine(workingDirectory, "Book.xlsx");
+        string outputDirectory = Path.Combine(workingDirectory, "out");
+        CreateTwoSheetWorkbook(input);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        ProcessResult result = await Run("extract", "--output", outputDirectory, "--range", "source!B1:C9", "-s", "Data", input);
+
+        Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
+        Assert.IsEmpty(result.StandardError);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement changes = document.RootElement.GetProperty("files")[0].GetProperty("changes");
+        Assert.AreEqual(2, changes.GetProperty("keptSheets").GetArrayLength());
+        Assert.AreEqual(1, changes.GetProperty("keptRanges").GetArrayLength());
+        Assert.AreEqual("Source", changes.GetProperty("keptRanges")[0].GetProperty("sheet").GetString());
+        Assert.AreEqual("B1:C9", changes.GetProperty("keptRanges")[0].GetProperty("range").GetString());
+        Assert.AreEqual(1, changes.GetProperty("removedCells").GetInt32());
+
+        // Data!A1 read Source!A1, which is outside the kept range.
+        Assert.AreEqual(1, changes.GetProperty("frozenFormulas").GetInt32());
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+    }
+
+    [TestMethod]
+    public async Task ExtractRejectsARangeOnABinaryWorkbook()
+    {
+        string input = Path.Combine(workingDirectory, "External.xlsb");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ExtractExternal.xlsb"), input);
+
+        ProcessResult result = await Run("extract", "--output", Path.Combine(workingDirectory, "out"), "--range", "keep!A1:B2", input);
+
+        Assert.AreEqual(1, result.ExitCode, result.StandardOutputText);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement file = document.RootElement.GetProperty("files")[0];
+        Assert.AreEqual("unsupported-workbook-content", file.GetProperty("failure").GetProperty("kind").GetString());
+        StringAssert.Contains(file.GetProperty("failure").GetProperty("message").GetString(), ".xlsb");
+        Assert.AreEqual(JsonValueKind.Null, file.GetProperty("output").ValueKind);
+    }
+
+    [TestMethod]
     public async Task ExtractRemovesTheVbaProjectUnlessAskedToKeepIt()
     {
         string input = Path.Combine(workingDirectory, "Macro.xlsm");
