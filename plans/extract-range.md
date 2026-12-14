@@ -181,7 +181,8 @@ a limited sheet they change as follows.
 - **Cells.** Every source cell inside the kept range is in the output,
   identical or frozen to the same saved value. The output holds no cell and
   no row outside the kept range. The count of source cells missing from the
-  output equals the reported `removedCells`.
+  output equals the reported `removedCells`. An `.xlsx` sheet keeps exactly
+  one `sheetData`, even when no cell is left.
 - **References.** Re-read from the output alone: every reference in a cell
   formula, a defined name, and a non-cell location is inside, shared groups
   by their hull, every cell of a shared group is inside its master's range

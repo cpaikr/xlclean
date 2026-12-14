@@ -383,11 +383,17 @@ internal static class OpenXmlExtractVerifier
     // everything else is identical; positions left in the output lie inside.
     private static void CompareLimitedContent(OpenXmlSheet source, OpenXmlSheet output, CellArea range, CellArea? extent)
     {
-        (string sourceRoot, List<XElement> sourceContent) = Content(source.Part!);
-        (string outputRoot, List<XElement> outputContent) = Content(output.Part!);
+        (string sourceRoot, List<XElement> sourceContent, _) = Content(source.Part!);
+        (string outputRoot, List<XElement> outputContent, int outputSheetData) = Content(output.Part!);
         if (sourceRoot != outputRoot)
         {
             throw Changed(output, "changed its root element");
+        }
+
+        // SpreadsheetML requires sheetData, even empty; the row comparison cannot see it missing.
+        if (outputSheetData != 1)
+        {
+            throw Changed(output, $"has {outputSheetData} sheetData elements, not one");
         }
 
         int next = 0;
@@ -638,8 +644,9 @@ internal static class OpenXmlExtractVerifier
         return dropped.Where(id => !kept.Contains(id));
     }
 
-    // The worksheet's root element, with its attributes, and its children other than sheetData.
-    private static (string Root, List<XElement> Content) Content(PackagePart part)
+    // The worksheet's root element, with its attributes, its children other than sheetData, and
+    // how many sheetData children it has.
+    private static (string Root, List<XElement> Content, int SheetData) Content(PackagePart part)
     {
         using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
@@ -662,6 +669,7 @@ internal static class OpenXmlExtractVerifier
         attributes.Sort(StringComparer.Ordinal);
         string root = $"{{{reader.NamespaceURI}}}{reader.LocalName}\u0001{string.Join('\u0001', attributes)}";
         List<XElement> content = [];
+        int sheetData = 0;
         reader.Read();
         while (!reader.EOF && reader.Depth >= 1)
         {
@@ -671,6 +679,7 @@ internal static class OpenXmlExtractVerifier
             }
             else if (reader.LocalName == "sheetData" && reader.NamespaceURI == Main.NamespaceName)
             {
+                sheetData++;
                 reader.Skip();
             }
             else
@@ -679,7 +688,7 @@ internal static class OpenXmlExtractVerifier
             }
         }
 
-        return (root, content);
+        return (root, content, sheetData);
     }
 
     // The rows of a limited sheet's sheetData. Anything else there, or in a row besides its cells,

@@ -2,6 +2,7 @@ namespace XlClean.Core.Tests;
 
 using System.Globalization;
 using System.IO.Packaging;
+using System.Text.RegularExpressions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XlClean.Core.Extract;
 using static XlClean.Core.Tests.ExtractTestWorkbook;
@@ -192,6 +193,40 @@ public sealed class OpenXmlExtractRangeVerifierTests
         Edit(WorksheetUri(0), """<c r="B2">""", """<extLst /><c r="B2">""");
 
         AssertRejected("has 'extLst' in row 2, which is not a cell");
+    }
+
+    [TestMethod]
+    public void RejectsASecondSheetData()
+    {
+        Edit(WorksheetUri(0), "</sheetData>", "</sheetData><sheetData />");
+
+        AssertRejected("has 2 sheetData elements, not one");
+    }
+
+    [TestMethod]
+    public void RejectsALimitedSheetWithoutSheetData()
+    {
+        // No cell of the source is inside C3:D4, so no row comparison would notice.
+        string emptySource = Path.Combine(testDirectory, "Empty.xlsx");
+        new ExtractTestWorkbook().Sheet("Data", """<row r="1"><c r="A1"><v>1</v></c></row>""").Save(emptySource);
+        Dictionary<string, CellArea> ranges = new() { ["Data"] = CellArea.Parse("C3:D4") };
+        SheetExtractionFileResult result = SheetExtractionEngine
+            .ExtractAsync(new SheetExtractionRequest([emptySource], Path.Combine(testDirectory, "empty-out"), ["Data"]) { KeptRanges = ranges })
+            .GetAwaiter()
+            .GetResult()
+            .Files
+            .Single();
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        string emptyOutput = Path.Combine(testDirectory, "EmptyOutput.xlsx");
+        File.Copy(result.OutputPath!, emptyOutput);
+        string xml = ReadPart(emptyOutput, WorksheetUri(0));
+        string withoutSheetData = Regex.Replace(xml, "<sheetData ?/>|<sheetData></sheetData>", string.Empty);
+        Assert.AreNotEqual(xml, withoutSheetData, xml);
+        ReplacePart(emptyOutput, WorksheetUri(0), withoutSheetData);
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(emptySource, emptyOutput, ["Data"], ranges, keepVbaProject: false, CancellationToken.None));
+        StringAssert.Contains(exception.Message, "has 0 sheetData elements, not one");
     }
 
     [TestMethod]
