@@ -29,15 +29,17 @@ internal enum XlsbRangeContent
 /// <param name="Kind">How the range treats it.</param>
 /// <param name="Records">
 /// Every record of the unit in order; for a container only its begin and end record. An item's
-/// records start with the BrtUid Excel writes before it, in a BrtACBegin group or bare, when it has one.
+/// records start with the BrtUid Excel writes before it, in a BrtACBegin group or bare, when it has one,
+/// and a validation's with the BrtACBegin group of its list, when it has one.
 /// </param>
 /// <param name="Children">A container's units between its begin and end record; empty otherwise.</param>
 internal sealed record XlsbUnit(XlsbRangeContent Kind, IReadOnlyList<Biff12Record> Records, IReadOnlyList<XlsbUnit> Children)
 {
-    /// <summary>Gets the record that says what the unit is: an item's first record after its uid, else the first.</summary>
+    /// <summary>Gets the record that says what the unit is: an item's first record after its uid and list, else the first.</summary>
     public Biff12Record Key => Kind == XlsbRangeContent.Item
         ? Records.First(record =>
-            record.Type is not (XlsbExtractRecords.Uid or XlsbExtractRecords.AlternateContentBegin or XlsbExtractRecords.AlternateContentEnd))
+            record.Type is not (XlsbExtractRecords.Uid or XlsbExtractRecords.AlternateContentBegin or XlsbExtractRecords.AlternateContentEnd or
+                XlsbExtractRecords.DataValidationList))
         : Records[0];
 
     /// <summary>Gets the unit's records in stream order, a container's children included.</summary>
@@ -658,22 +660,32 @@ internal static class XlsbKeptRange
     }
 
     // The records of the item at index: a merged cell, hyperlink, or validation, after the uid
-    // Excel writes before it in a BrtACBegin group (or bare, spec only), and with a list
-    // validation's BrtDValList (2.4.358, spec only) after it; null when no item starts there.
+    // Excel writes before it in a BrtACBegin group (or bare, spec only). A validation may also
+    // follow its list in a BrtACBegin group (DVALS and DVALS14: [ACUID] [ACDVALLIST] BrtDVal,
+    // ACDVALLIST being BrtACBegin, BrtDValList, BrtACEnd; spec only), whose BrtDValList (2.4.358)
+    // replaces the formula of the validation after it, so the two go together. Null when no item
+    // starts there.
     private static int? ItemLength(IReadOnlyList<Biff12Record> records, int index)
     {
-        bool uidGroup = At(index) == XlsbExtractRecords.AlternateContentBegin &&
-            At(index + 1) == XlsbExtractRecords.Uid &&
-            At(index + 2) == XlsbExtractRecords.AlternateContentEnd;
-        int prefix = uidGroup ? 3 : At(index) == XlsbExtractRecords.Uid ? 1 : 0;
+        int prefix = Group(index, XlsbExtractRecords.Uid) ? 3 : At(index) == XlsbExtractRecords.Uid ? 1 : 0;
+        if (Group(index + prefix, XlsbExtractRecords.DataValidationList))
+        {
+            return At(index + prefix + 3) is XlsbExtractRecords.DataValidation or XlsbExtractRecords.DataValidation14 ? prefix + 4 : null;
+        }
+
         return At(index + prefix) switch
         {
-            XlsbExtractRecords.DataValidation => prefix + (At(index + prefix + 1) == XlsbExtractRecords.DataValidationList ? 2 : 1),
-            XlsbExtractRecords.MergeCell or XlsbExtractRecords.HLink or XlsbExtractRecords.DataValidation14 => prefix + 1,
+            XlsbExtractRecords.MergeCell or XlsbExtractRecords.HLink or
+                XlsbExtractRecords.DataValidation or XlsbExtractRecords.DataValidation14 => prefix + 1,
             _ => null,
         };
 
         int? At(int position) => position < records.Count ? records[position].Type : null;
+
+        bool Group(int position, int type) =>
+            At(position) == XlsbExtractRecords.AlternateContentBegin &&
+            At(position + 1) == type &&
+            At(position + 2) == XlsbExtractRecords.AlternateContentEnd;
     }
 
     // A filtered list's begin record with its count of the items left. BrtBeginMergeCells

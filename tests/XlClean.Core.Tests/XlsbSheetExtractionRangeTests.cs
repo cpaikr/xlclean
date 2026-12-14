@@ -505,6 +505,42 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    public async Task AValidationGoesWithTheListBeforeIt()
+    {
+        // [MS-XLSB] DVALS puts a list's BrtDValList in a BrtACBegin group before the BrtDVal whose
+        // formula it replaces. Excel 16 does not write one, so each validation of Dv gains one:
+        // the one at C3:D4 stays with its list, and the one at A7:B8 goes with its list.
+        string input = Copy(Content + ".xlsb", testDirectory);
+        Edit(input, SheetUri(input, "Dv"), records =>
+        {
+            Biff12Record begin = records.First(record => record.Type == XlsbExtractRecords.AlternateContentBegin);
+            Biff12Record end = records.First(record => record.Type == XlsbExtractRecords.AlternateContentEnd);
+
+            // strDvalList, an XLWideString: "a", quoted.
+            Biff12Record list = new(XlsbExtractRecords.DataValidationList, [3, 0, 0, 0, (byte)'"', 0, (byte)'a', 0, (byte)'"', 0]);
+            for (int at = records.Count - 1; at >= 0; at--)
+            {
+                if (records[at].Type == XlsbExtractRecords.DataValidation)
+                {
+                    records.InsertRange(at, [begin, list, end]);
+                }
+            }
+
+            return records;
+        });
+        Assert.AreEqual(2, Records(input, SheetUri(input, "Dv")).Count(record => record.Type == XlsbExtractRecords.DataValidationList));
+
+        SheetExtractionFileResult result = await Extract(input, ["Dv", "Other"], ("Dv", "C3:F6"));
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        List<Biff12Record> records = Records(result.OutputPath!, SheetUri(result.OutputPath!, "Dv"));
+        Assert.AreEqual(1, records.Count(record => record.Type == XlsbExtractRecords.DataValidation));
+        Assert.AreEqual(1, records.Count(record => record.Type == XlsbExtractRecords.DataValidationList));
+        int validation = records.FindIndex(record => record.Type == XlsbExtractRecords.DataValidation);
+        Assert.AreEqual(XlsbExtractRecords.DataValidationList, records[validation - 2].Type);
+    }
+
+    [TestMethod]
     public async Task AHyperlinkInsideAnAutoFilterGroupFails()
     {
         // The worksheet grammar puts hyperlinks outside the auto filter, whose placement reads only
