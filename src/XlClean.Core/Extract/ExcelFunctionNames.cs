@@ -91,6 +91,46 @@ internal static class ExcelFunctionNames
     };
 
     /// <summary>
+    /// The functions whose result or reads can reach cells outside their arguments, by name with
+    /// their Ftab number ([MS-XLSB] 2.5.98.10, page updated 2026-11-18). While any kept sheet is
+    /// limited to a range, a call to one of them may read a deleted cell, so it taints
+    /// (plans/extract-range.md). Both formats' readers, and so both verifiers, use this one list.
+    /// </summary>
+    /// <remarks>
+    /// <c>OFFSET</c> builds a reference from its arguments. <c>SUMIF</c> and <c>AVERAGEIF</c> resize
+    /// their last argument to the size of the first, from its first cell, so <c>SUMIF(B2:B12,"&gt;0",C10)</c>
+    /// reads C10:C20. <c>LOOKUP</c>'s vector form may resize its result vector the same way.
+    /// <c>CELL</c> without a reference reads the active cell. The XLM functions <c>ABSREF</c>,
+    /// <c>ACTIVE.CELL</c>, and <c>SELECTION</c> return a reference that is not written in the formula.
+    /// </remarks>
+    public static readonly IReadOnlyDictionary<string, ushort> ReachingPastArguments =
+        new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LOOKUP"] = 0x001C,
+            ["OFFSET"] = 0x004E,
+            ["ABSREF"] = 0x004F,
+            ["ACTIVE.CELL"] = 0x005E,
+            ["SELECTION"] = 0x005F,
+            ["CELL"] = 0x007D,
+            ["SUMIF"] = 0x0159,
+            ["AVERAGEIF"] = 0x01E3,
+        };
+
+    private static readonly HashSet<int> ReachingPastArgumentsFtab = [.. ReachingPastArguments.Values.Select(iftab => (int)iftab)];
+
+    /// <summary>
+    /// Gets a value indicating whether a call to <paramref name="name"/>, as SpreadsheetML writes it
+    /// without a future-function prefix, can reach cells outside its arguments.
+    /// </summary>
+    public static bool ReachesPastArguments(string name) => ReachingPastArguments.ContainsKey(name);
+
+    /// <summary>
+    /// Gets a value indicating whether the function with Ftab number <paramref name="iftab"/> can reach
+    /// cells outside its arguments.
+    /// </summary>
+    public static bool ReachesPastArguments(int iftab) => ReachingPastArgumentsFtab.Contains(iftab);
+
+    /// <summary>
     /// Gets a value indicating whether a defined name's text is a future function's
     /// (<c>_xlfn.</c>, or <c>_xlws.</c> alone), which Excel defines itself.
     /// </summary>

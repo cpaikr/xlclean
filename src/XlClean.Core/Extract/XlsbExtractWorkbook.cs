@@ -426,9 +426,9 @@ internal sealed class XlsbExtractWorkbook
             builder.AddArea(new AreaReference(span, area.First, area.Last));
         }
 
-        if (tokens.CallsOffset)
+        if (tokens.ReachesPastArguments)
         {
-            builder.MarkOffset();
+            builder.MarkReachesPastArguments();
         }
 
         if (tokens.UsesComputedRange)

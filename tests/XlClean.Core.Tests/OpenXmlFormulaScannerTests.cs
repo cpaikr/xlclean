@@ -295,20 +295,36 @@ public sealed class OpenXmlFormulaScannerTests
 
         Assert.AreEqual(3, references.Areas.Count, "A reference to another workbook places no cell of this one.");
         Assert.IsTrue(references.ReadsExternalWorkbook);
-        Assert.IsFalse(references.CallsOffset);
+        Assert.IsFalse(references.ReachesPastArguments);
         Assert.IsFalse(references.UsesComputedRange);
     }
 
     [TestMethod]
     [DataRow("OFFSET(A1,1,1)")]
     [DataRow("SUM(offset(Data!A1,0,0,2,2))")]
-    public void MarksOffset(string formula)
+    [DataRow("SUMIF($B$2:$B$12,\">0\",$C$10)")]
+    [DataRow("_xlfn.AVERAGEIF(A1:A5,1,B1)", DisplayName = "AVERAGEIF with a future-function prefix")]
+    [DataRow("AVERAGEIF(A1:A5,1,B1)")]
+    [DataRow("LOOKUP(5,A1:A5,B1)")]
+    [DataRow("CELL(\"row\")")]
+    [DataRow("ABSREF(\"R[1]C[1]\",A1)")]
+    [DataRow("ACTIVE.CELL()")]
+    [DataRow("SELECTION()")]
+    public void MarksAFunctionThatReachesPastItsArguments(string formula)
     {
         FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
 
         AssertReadable(references);
-        Assert.IsTrue(references.CallsOffset, formula);
+        Assert.IsTrue(references.ReachesPastArguments, formula);
     }
+
+    [TestMethod]
+    [DataRow("SUMIFS(C1:C5,B1:B5,\">0\")")]
+    [DataRow("INDEX(A1:B5,2,2)")]
+    [DataRow("VLOOKUP(1,A1:B5,2,FALSE)")]
+    [DataRow("Cells+SUMIF_total", DisplayName = "names that merely contain a listed function's name")]
+    public void OtherFunctionsDoNotReachPastTheirArguments(string formula) =>
+        Assert.IsFalse(OpenXmlFormulaScanner.Scan(formula).ReachesPastArguments, formula);
 
     [TestMethod]
     [DataRow("SUM(A1:INDEX(B:B,3))")]

@@ -131,8 +131,9 @@ internal sealed record ReferenceShift
 /// A kept sheet may be limited to a kept range (plans/extract-range.md). Then a reference taints
 /// unless every cell it covers on a limited sheet is in that sheet's range, on its own sheet, on
 /// another sheet, and on each sheet of a 3-D span; a reference to a kept sheet that is not limited
-/// is always inside. While any sheet is limited, <c>OFFSET</c> and a computed range operand taint
-/// too, since their extent is not written in the formula. A relative coordinate shifted past the
+/// is always inside. While any sheet is limited, a function that can reach past its arguments
+/// (<c>OFFSET</c>, <c>SUMIF</c>, and the rest of <see cref="ExcelFunctionNames.ReachingPastArguments"/>)
+/// and a computed range operand taint too, since their extent is not written in the formula. A relative coordinate shifted past the
 /// sheet edge taints. A defined name has no cell of its own, so a relative reference to a limited
 /// sheet in it taints, and an unqualified or bare <c>!</c> reference taints while any sheet is
 /// limited. Without a limited sheet none of these rules applies.
@@ -451,7 +452,7 @@ internal sealed class ExtractTaintModel
     // a missing or removed sheet is SpanIsTainted's, so it is passed over here.
     private bool ReadsOutsideKeptRanges(FormulaReferences references, int? unqualifiedSheet, ReferenceShift? shift)
     {
-        if (references.CallsOffset || references.UsesComputedRange)
+        if (references.ReachesPastArguments || references.UsesComputedRange)
         {
             return true;
         }

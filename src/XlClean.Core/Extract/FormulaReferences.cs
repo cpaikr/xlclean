@@ -66,7 +66,7 @@ internal sealed class FormulaReferences
         bool callsIndirect,
         bool callsUserFunction,
         bool usesSpill,
-        bool callsOffset,
+        bool reachesPastArguments,
         bool usesComputedRange,
         bool isUnreadable)
     {
@@ -79,7 +79,7 @@ internal sealed class FormulaReferences
         CallsIndirect = callsIndirect;
         CallsUserFunction = callsUserFunction;
         UsesSpill = usesSpill;
-        CallsOffset = callsOffset;
+        ReachesPastArguments = reachesPastArguments;
         UsesComputedRange = usesComputedRange;
         IsUnreadable = isUnreadable;
     }
@@ -136,10 +136,11 @@ internal sealed class FormulaReferences
     public bool UsesSpill { get; }
 
     /// <summary>
-    /// Gets a value indicating whether the formula calls <c>OFFSET</c>, which builds a reference
-    /// whose extent is not written in the formula.
+    /// Gets a value indicating whether the formula calls a function whose result or reads can reach
+    /// cells outside its arguments, such as <c>OFFSET</c> or <c>SUMIF</c>
+    /// (<see cref="ExcelFunctionNames.ReachingPastArguments"/>).
     /// </summary>
-    public bool CallsOffset { get; }
+    public bool ReachesPastArguments { get; }
 
     /// <summary>
     /// Gets a value indicating whether the formula uses the range operator (<c>:</c>) with an
@@ -166,7 +167,7 @@ internal sealed class FormulaReferences
         private bool callsIndirect;
         private bool callsUserFunction;
         private bool usesSpill;
-        private bool callsOffset;
+        private bool reachesPastArguments;
         private bool usesComputedRange;
 
         public void AddSheet(SheetSpan sheet) => sheets.Add(sheet);
@@ -187,13 +188,13 @@ internal sealed class FormulaReferences
 
         public void MarkSpill() => usesSpill = true;
 
-        public void MarkOffset() => callsOffset = true;
+        public void MarkReachesPastArguments() => reachesPastArguments = true;
 
         public void MarkComputedRange() => usesComputedRange = true;
 
         public FormulaReferences Build() =>
             sheets.Count == 0 && names.Count == 0 && tables.Count == 0 && nameIndexes.Count == 0 && areas.Count == 0 &&
-            !readsExternalWorkbook && !callsIndirect && !callsUserFunction && !usesSpill && !callsOffset && !usesComputedRange
+            !readsExternalWorkbook && !callsIndirect && !callsUserFunction && !usesSpill && !reachesPastArguments && !usesComputedRange
                 ? None
                 : new FormulaReferences(
                     sheets.AsReadOnly(),
@@ -205,7 +206,7 @@ internal sealed class FormulaReferences
                     callsIndirect,
                     callsUserFunction,
                     usesSpill,
-                    callsOffset,
+                    reachesPastArguments,
                     usesComputedRange,
                     isUnreadable: false);
     }

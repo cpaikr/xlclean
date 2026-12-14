@@ -350,6 +350,40 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    public async Task AFunctionReachingPastItsArgumentsFreezesItsCellAndDeletesItsNameWhileASheetIsLimited()
+    {
+        // B3 and InsideName read only cells inside B2:F12. B3 gains "+SUMIF(0,0,0)" through
+        // PtgFuncVar and InsideName "+ACTIVE.CELL()" through PtgFunc: SUMIF resizes its sum range
+        // and ACTIVE.CELL reads whatever cell is active, so either may read a deleted cell.
+        string input = Copy(Range + ".xlsb", testDirectory);
+        Edit(input, SheetUri(input, "Data"), records =>
+        {
+            int index = CellIndex(records, "B3");
+            Assert.IsNull(Tokens(records[index]).SharedRow, "B3 holds its own formula.");
+            records[index] = AppendTokens(records[index], XlsbFormulaCells.FormulaOffset(records[index]), [0x1E, 0, 0, 0x1E, 0, 0, 0x1E, 0, 0, 0x42, 3, 0x59, 0x01, 0x03]);
+            return records;
+        });
+        Edit(input, WorkbookUri, records =>
+        {
+            int index = records.FindIndex(record =>
+                record.Type == XlsbExtractRecords.Name && XlsbExtractWorkbook.ReadName(record, 0).Name == "InsideName");
+            XlsbFormulaSpan formula = XlsbExtractWorkbook.ReadName(records[index], index).Formula;
+            records[index] = AppendTokens(records[index], formula.RgceOffset - 4, [0x41, 0x5E, 0x00, 0x03]);
+            return records;
+        });
+
+        SheetExtractionFileResult whole = await Extract(input, ["Data", "Other"]);
+        SheetExtractionFileResult limited = await Extract(input, ["Data", "Other"], ("Data", "B2:F12"));
+
+        Assert.AreEqual(WorkbookFailureKind.None, whole.FailureKind, whole.ErrorMessage);
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        Assert.IsTrue(XlsbFormulaCells.IsFormula(Cells(whole.OutputPath!, "Data")["B3"].Type), "Without a range nothing changes.");
+        CollectionAssert.Contains(DefinedNames(whole.OutputPath!), "InsideName");
+        Assert.IsFalse(XlsbFormulaCells.IsFormula(Cells(limited.OutputPath!, "Data")["B3"].Type));
+        CollectionAssert.DoesNotContain(DefinedNames(limited.OutputPath!), "InsideName");
+    }
+
+    [TestMethod]
     public async Task AnUnknownRecordFailsALimitedSheet()
     {
         string input = Copy(Range + ".xlsb", testDirectory);
@@ -364,6 +398,20 @@ public sealed class XlsbSheetExtractionRangeTests
         Assert.AreEqual(WorkbookFailureKind.UnsupportedWorkbookContent, result.FailureKind, result.ErrorMessage);
         StringAssert.Contains(result.ErrorMessage, "4000");
         Assert.IsNull(result.OutputPath);
+    }
+
+    // Appends tokens to the formula whose cce field is at formulaOffset, keeping its extra data.
+    private static Biff12Record AppendTokens(Biff12Record record, int formulaOffset, byte[] tokens)
+    {
+        XlsbFormulaSpan formula = XlsbFormulaSpan.Read(record, formulaOffset);
+        byte[] data = record.Data;
+        using MemoryStream rebuilt = new();
+        rebuilt.Write(data, 0, formulaOffset);
+        rebuilt.Write(BitConverter.GetBytes(formula.RgceLength + tokens.Length));
+        rebuilt.Write(data, formula.RgceOffset, formula.RgceLength);
+        rebuilt.Write(tokens);
+        rebuilt.Write(data, formula.RgceOffset + formula.RgceLength, data.Length - formula.RgceOffset - formula.RgceLength);
+        return new Biff12Record(record.Type, rebuilt.ToArray());
     }
 
     private static int BinaryIndexes(string path, string sheet)

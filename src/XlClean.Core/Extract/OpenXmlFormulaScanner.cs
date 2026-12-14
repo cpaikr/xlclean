@@ -28,8 +28,9 @@ using System.Text;
 /// Every cell, area, column, and row reference of this workbook is reported as a rectangle with
 /// its sheet prefix or none and a relative flag per coordinate, so a kept range can be judged
 /// (plans/extract-range.md). Two literal corners joined by <c>:</c> are one area. Any other use of
-/// the range operator is reported as a computed range, and a call to <c>OFFSET</c> as such, since
-/// neither writes the extent it reads.
+/// the range operator is reported as a computed range, and a call to <c>OFFSET</c>, <c>SUMIF</c>,
+/// or another function of <see cref="ExcelFunctionNames.ReachingPastArguments"/> as reaching past
+/// its arguments, since none of them writes the extent it reads.
 /// </para>
 /// <para>
 /// The spill operator is reported in both forms: <c>_xlfn.ANCHORARRAY(A1)</c>, as Excel stores it
@@ -350,9 +351,9 @@ internal static class OpenXmlFormulaScanner
                     result.MarkSpill();
                 }
 
-                if (function.Equals("OFFSET", StringComparison.OrdinalIgnoreCase))
+                if (ExcelFunctionNames.ReachesPastArguments(function))
                 {
-                    result.MarkOffset();
+                    result.MarkReachesPastArguments();
                 }
 
                 MarkIfUserDefined(word);

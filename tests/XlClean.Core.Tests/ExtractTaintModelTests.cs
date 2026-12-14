@@ -218,6 +218,9 @@ public sealed class ExtractTaintModelTests
     [DataRow("OFFSET(Jan!B2,0,0)", true, DisplayName = "OFFSET")]
     [DataRow("SUM(Jan!B2:INDEX(Jan!B:B,3))", true, DisplayName = "computed range")]
     [DataRow("Mar!A1+OFFSET(Mar!A1,1,1)", true, DisplayName = "OFFSET on any sheet while one is limited")]
+    [DataRow("SUMIF(Jan!$B$2:$B$3,\">0\",Jan!$C$2)", true, DisplayName = "SUMIF, whose sum range is resized")]
+    [DataRow("CELL(\"row\")", true, DisplayName = "CELL without a reference")]
+    [DataRow("SUMIFS(Jan!C2:C3,Jan!B2:B3,\">0\")", false, DisplayName = "SUMIFS, which reads only its arguments")]
     public void ReferencesMustStayInsideALimitedSheetsRange(string formula, bool tainted)
     {
         ExtractTaintModel model = LimitedModel();
@@ -242,6 +245,7 @@ public sealed class ExtractTaintModelTests
 
         Assert.IsFalse(model.HasLimitedSheets);
         Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("OFFSET(Jan!A1,1,1)+SUM(A1:INDEX(B:B,2))"), 3).Tainted);
+        Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("SUMIF(Jan!B2:B3,1,Jan!C2)+CELL(\"row\")+LOOKUP(1,A1:A2,B1)"), 3).Tainted);
         Assert.IsFalse(model.Classify(OpenXmlFormulaScanner.Scan("Jan!A1"), 3, shift: null).Tainted);
         Assert.IsFalse(model.ClassifyDefinedName(OpenXmlFormulaScanner.Scan("!A1", definedName: true), null).Tainted);
     }

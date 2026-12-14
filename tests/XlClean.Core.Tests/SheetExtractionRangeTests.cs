@@ -527,6 +527,44 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("SUMIF($B$2:$B$4,\"&gt;0\",$C$2)", DisplayName = "SUMIF, as reproduced in Excel")]
+    [DataRow("AVERAGEIF($B$2:$B$4,\"&gt;0\",$C$2)")]
+    [DataRow("LOOKUP(2,$B$2:$B$4,$C$2)")]
+    [DataRow("CELL(&quot;row&quot;)")]
+    [DataRow("ABSREF(&quot;R[1]C[1]&quot;,$B$2)")]
+    [DataRow("ACTIVE.CELL()")]
+    [DataRow("SELECTION()")]
+    [DataRow("OFFSET($B$2,1,1)")]
+    public async Task AFunctionReachingPastItsArgumentsFreezesOnEveryKeptSheetWhileOneIsLimited(string call)
+    {
+        // Every reference written in the formula is inside B2:D5, and Other is not limited; the
+        // function alone may read a deleted cell of Data.
+        string Qualified(string text) => text.Replace("$B$", "Data!$B$", StringComparison.Ordinal).Replace("$C$", "Data!$C$", StringComparison.Ordinal);
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid())
+            .Sheet("Other", $"""<row r="1"><c r="A1"><f>{Qualified(call)}</f><v>1</v></c><c r="B1"><f>Reach</f><v>1</v></c><c r="C1"><f>Data!$B$2</f><v>2</v></c></row>""")
+            .Names($"""<definedName name="Reach">{Qualified(call)}</definedName>""")
+            .Save(input);
+        string whole = Path.Combine(testDirectory, "Whole.xlsx");
+        File.Copy(input, whole);
+
+        SheetExtractionFileResult limited = await Extract(input, ["Data", "Other"], ("Data", KeptRange));
+        SheetExtractionFileResult unlimited = await Extract(whole, ["Data", "Other"]);
+
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        XElement other = Root(limited.OutputPath!, WorksheetUri(1));
+        Assert.IsNull(Cell(other, "A1").Element(MainNamespace + "f"));
+        Assert.IsNull(Cell(other, "B1").Element(MainNamespace + "f"));
+        Assert.IsNotNull(Cell(other, "C1").Element(MainNamespace + "f"));
+        Assert.AreEqual(1, limited.Changes!.RemovedDefinedNames);
+
+        Assert.AreEqual(WorkbookFailureKind.None, unlimited.FailureKind, unlimited.ErrorMessage);
+        Assert.AreEqual(0, unlimited.Changes!.FrozenFormulas, "Without a range nothing changes.");
+        Assert.AreEqual(0, unlimited.Changes.RemovedDefinedNames);
+    }
+
+    [TestMethod]
     public async Task APivotCacheReadingOutsideALimitedSheetFails()
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");

@@ -97,7 +97,7 @@ internal sealed class XlsbTokens
         IReadOnlyList<XlsbNameToken> names,
         IReadOnlyList<XlsbAreaToken> areas,
         bool callsSheetDependentFunction,
-        bool callsOffset,
+        bool reachesPastArguments,
         bool usesComputedRange,
         int nameCalls,
         uint? sharedRow,
@@ -107,7 +107,7 @@ internal sealed class XlsbTokens
         Names = names;
         Areas = areas;
         CallsSheetDependentFunction = callsSheetDependentFunction;
-        CallsOffset = callsOffset;
+        ReachesPastArguments = reachesPastArguments;
         UsesComputedRange = usesComputedRange;
         NameCalls = nameCalls;
         SharedRow = sharedRow;
@@ -121,8 +121,11 @@ internal sealed class XlsbTokens
     /// </summary>
     public IReadOnlyList<XlsbAreaToken> Areas { get; }
 
-    /// <summary>Gets a value indicating whether the formula calls OFFSET (Ftab 0x004E).</summary>
-    public bool CallsOffset { get; }
+    /// <summary>
+    /// Gets a value indicating whether the formula calls, by PtgFunc or PtgFuncVar, a function whose
+    /// result or reads can reach cells outside its arguments (<see cref="ExcelFunctionNames.ReachingPastArguments"/>).
+    /// </summary>
+    public bool ReachesPastArguments { get; }
 
     /// <summary>
     /// Gets a value indicating whether the formula uses PtgRange (2.5.98.70), the range operator
@@ -179,7 +182,7 @@ internal sealed class XlsbTokens
         List<XlsbNameToken> names = [];
         List<XlsbAreaToken> areas = [];
         bool sheetDependent = false;
-        bool callsOffset = false;
+        bool reachesPastArguments = false;
         bool computedRange = false;
         int nameCalls = 0;
 
@@ -240,7 +243,7 @@ internal sealed class XlsbTokens
                         // same, which can only freeze more.
                         ushort iftab = BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]);
                         sheetDependent |= IsSheetDependent(iftab);
-                        callsOffset |= iftab == OffsetFunction;
+                        reachesPastArguments |= ExcelFunctionNames.ReachesPastArguments(iftab);
                         nameCalls += iftab == NameCall ? 1 : 0;
                         break;
 
@@ -253,7 +256,7 @@ internal sealed class XlsbTokens
                         }
 
                         sheetDependent |= IsSheetDependent(tab);
-                        callsOffset |= tab == OffsetFunction;
+                        reachesPastArguments |= ExcelFunctionNames.ReachesPastArguments(tab);
                         nameCalls += tab == NameCall ? 1 : 0;
                         break;
 
@@ -309,7 +312,7 @@ internal sealed class XlsbTokens
             names.AsReadOnly(),
             areas.AsReadOnly(),
             sheetDependent,
-            callsOffset,
+            reachesPastArguments,
             computedRange,
             nameCalls,
             null,
@@ -333,9 +336,6 @@ internal sealed class XlsbTokens
 
     // Ftab (2.5.98.10): "user-defined function (UDF) or future function".
     private const int NameCall = 0x00FF;
-
-    // Ftab (2.5.98.10): OFFSET.
-    private const int OffsetFunction = 0x004E;
 
     // RgceLoc's column field (2.5.97.90): col (14 bits), fColRel (bit 14), fRwRel (bit 15).
     private const int ColumnMask = 0x3FFF;

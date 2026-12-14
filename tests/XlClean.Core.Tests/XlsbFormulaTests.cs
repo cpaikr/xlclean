@@ -165,10 +165,46 @@ public sealed class XlsbFormulaTests
         XlsbTokens offset = XlsbTokens.Walk(Hex("24 00000000 0000 1E0000 1E0000 42 03 4E00"));
         XlsbTokens range = XlsbTokens.Walk(Hex("24 00000000 0000 24 01000000 0100 11"));
 
-        Assert.IsTrue(offset.CallsOffset);
+        Assert.IsTrue(offset.ReachesPastArguments);
         Assert.IsFalse(offset.UsesComputedRange);
         Assert.IsTrue(range.UsesComputedRange);
-        Assert.IsFalse(range.CallsOffset);
+        Assert.IsFalse(range.ReachesPastArguments);
+    }
+
+    // The Ftab numbers as [MS-XLSB] 2.5.98.10 (updated 2026-11-18) gives them, written out here so
+    // the shared list is checked against the spec rather than against itself.
+    [TestMethod]
+    [DataRow("LOOKUP", 0x001C)]
+    [DataRow("OFFSET", 0x004E)]
+    [DataRow("ABSREF", 0x004F)]
+    [DataRow("ACTIVE.CELL", 0x005E)]
+    [DataRow("SELECTION", 0x005F)]
+    [DataRow("CELL", 0x007D)]
+    [DataRow("SUMIF", 0x0159)]
+    [DataRow("AVERAGEIF", 0x01E3)]
+    public void AFunctionThatReachesPastItsArgumentsIsReportedInBothCallForms(string name, int iftab)
+    {
+        Assert.AreEqual(iftab, ExcelFunctionNames.ReachingPastArguments[name]);
+        byte low = (byte)iftab;
+        byte high = (byte)(iftab >> 8);
+
+        // PtgFunc (value class) with iftab; PtgFuncVar (reference class) with cparams 1 and tab.
+        XlsbTokens fixedArity = XlsbTokens.Walk([0x41, low, high]);
+        XlsbTokens variableArity = XlsbTokens.Walk([0x1E, 0x00, 0x00, 0x22, 0x01, low, high]);
+
+        Assert.IsTrue(fixedArity.ReachesPastArguments, name);
+        Assert.IsTrue(variableArity.ReachesPastArguments, name);
+    }
+
+    [TestMethod]
+    public void ListedFunctionsAreTheOnlyOnesReachingPastArguments()
+    {
+        Assert.HasCount(8, ExcelFunctionNames.ReachingPastArguments);
+
+        // SUM (0x0004) through PtgFuncVar, INDEX (0x001D) through PtgFuncVar, SUMIFS (0x01E2).
+        Assert.IsFalse(XlsbTokens.Walk(Hex("1E0000 42 01 0400")).ReachesPastArguments);
+        Assert.IsFalse(XlsbTokens.Walk(Hex("1E0000 1E0000 02 02 1D00")).ReachesPastArguments);
+        Assert.IsFalse(XlsbTokens.Walk(Hex("1E0000 1E0000 1E0000 42 03 E201")).ReachesPastArguments);
     }
 
     [TestMethod]
