@@ -31,7 +31,7 @@ internal static class XlsbFormulaRemover
     /// </remarks>
     public static ConversionStatistics Transform(
         WorkbookFile file,
-        FormulaRemovalRequest request,
+        FormulaRemovalOptions options,
         CancellationToken cancellationToken)
     {
         using Package package = Package.Open(
@@ -69,7 +69,7 @@ internal static class XlsbFormulaRemover
                 continue;
             }
 
-            if (FormulaScope.IsExcluded(sheetName, request.ExcludedSheetNamePatterns))
+            if (FormulaScope.IsExcluded(sheetName, options.ExcludedSheetNamePatterns))
             {
                 excludedSheets++;
                 continue;
@@ -79,14 +79,14 @@ internal static class XlsbFormulaRemover
 
             foreach (PackagePart tablePart in XlsbPackage.GetRelatedParts(sheetPart, XlsbPackage.TableRelationship))
             {
-                removedTableFormulaDefinitions += RewriteTable(tablePart, sheetName, request.StartRow);
+                removedTableFormulaDefinitions += RewriteTable(tablePart, sheetName, options.StartRow);
             }
 
             removedFormulas += RewriteWorksheet(
                 package,
                 sheetPart,
                 sheetName,
-                request.StartRow,
+                options.StartRow,
                 file.Path,
                 cancellationToken);
             processedSheets++;

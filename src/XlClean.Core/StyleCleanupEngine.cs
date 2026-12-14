@@ -173,6 +173,7 @@ public static class StyleCleanupEngine
                     return ToBatchResult(WorkbookBatchPipeline.Run(
                         request.InputPaths,
                         request.OutputDirectory,
+                        "_스타일정리",
                         new StyleCleanupOperation(),
                         progress,
                         cancellationToken));
@@ -228,10 +229,9 @@ public static class StyleCleanupEngine
     /// <summary>What the operation reports for a published workbook.</summary>
     internal sealed record StyleCleanupReport(StyleCleanupChanges Changes, IReadOnlyList<string> Warnings);
 
-    private sealed class StyleCleanupOperation : IWorkbookOperation<StyleCleanupReport>
+    /// <summary>Style cleanup as a pipeline operation, dispatching on the workbook format.</summary>
+    internal sealed class StyleCleanupOperation : IWorkbookOperation<StyleCleanupReport>
     {
-        public string OutputNameSuffix => "_스타일정리";
-
         public StyleCleanupReport Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
             bool binary = file.Format == WorkbookFormat.Binary;
@@ -263,11 +263,11 @@ public static class StyleCleanupEngine
         {
             if (file.Format == WorkbookFormat.Binary)
             {
-                XlsbStyleVerifier.Verify(file.InputPath, file.Path, cancellationToken);
+                XlsbStyleVerifier.Verify(file.SourcePath, file.Path, cancellationToken);
             }
             else
             {
-                OpenXmlStyleVerifier.Verify(file.InputPath, file.Path, cancellationToken);
+                OpenXmlStyleVerifier.Verify(file.SourcePath, file.Path, cancellationToken);
             }
         }
     }

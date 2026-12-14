@@ -163,7 +163,7 @@ public sealed class WorkbookBatchPipelineTests
         };
 
         WorkbookBatchCanceledException<Report> exception = Assert.ThrowsExactly<WorkbookBatchCanceledException<Report>>(
-            () => WorkbookBatchPipeline.Run([first, second], output, operation, null, cancellation.Token));
+            () => WorkbookBatchPipeline.Run([first, second], output, "_test", operation, null, cancellation.Token));
 
         Assert.HasCount(1, exception.Completed);
         Assert.AreEqual(WorkbookFailureKind.None, exception.Completed[0].FailureKind);
@@ -225,7 +225,7 @@ public sealed class WorkbookBatchPipelineTests
         cancellation.Cancel();
 
         OperationCanceledException exception = Assert.ThrowsExactly<OperationCanceledException>(
-            () => WorkbookBatchPipeline.Run([input], output, new FakeOperation(), null, cancellation.Token));
+            () => WorkbookBatchPipeline.Run([input], output, "_test", new FakeOperation(), null, cancellation.Token));
 
         Assert.AreEqual(cancellation.Token, exception.CancellationToken);
         Assert.IsFalse(Directory.Exists(output));
@@ -248,6 +248,7 @@ public sealed class WorkbookBatchPipelineTests
         WorkbookBatchPipeline.Run(
             [failing, passing],
             Path.Combine(testDirectory, "out"),
+            "_test",
             operation,
             new SynchronousProgress(events.Add),
             CancellationToken.None);
@@ -278,11 +279,167 @@ public sealed class WorkbookBatchPipelineTests
         Assert.AreEqual(input, operation.LastInputPath);
     }
 
+    [TestMethod]
+    public void AChainSharesOneStagedCopyAndChecksEachOperationAgainstTheOneBefore()
+    {
+        string input = CreateWorkbook("Book.xlsx");
+        string output = Path.Combine(testDirectory, "out");
+        byte[] inputHash = Hash(input);
+        List<string> sources = [];
+        byte[]? afterFirst = null;
+        FakeOperation first = new()
+        {
+            OnVerify = file =>
+            {
+                sources.Add(file.SourcePath);
+                RenameSheet(file.Path, "Renamed");
+                afterFirst = Hash(file.Path);
+            },
+        };
+        FakeOperation second = new()
+        {
+            OnVerify = file =>
+            {
+                sources.Add(file.SourcePath);
+                CollectionAssert.AreEqual(afterFirst, Hash(file.SourcePath));
+            },
+        };
+
+        WorkbookFileOutcome<Report> outcome = RunChain(output, input, first, second, second).Single();
+
+        Assert.AreEqual(WorkbookFailureKind.None, outcome.FailureKind, outcome.ErrorMessage);
+        Assert.AreEqual(first.LastPath, second.LastPath);
+        Assert.AreEqual(input, sources[0]);
+        Assert.StartsWith(".xlclean-", Path.GetFileName(sources[1]));
+        Assert.AreNotEqual(second.LastPath, sources[1]);
+        Assert.AreNotEqual(sources[1], sources[2]);
+        Assert.AreEqual(outcome.OutputPath, Directory.GetFileSystemEntries(output).Single());
+        CollectionAssert.AreEqual(inputHash, Hash(input));
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "the transform fails")]
+    [DataRow(true, DisplayName = "the verifier fails")]
+    public void AFailedSecondOperationStopsTheChainAndLeavesNothing(bool inVerifier)
+    {
+        string input = CreateWorkbook("Book.xlsx");
+        string output = Path.Combine(testDirectory, "out");
+        FakeOperation first = new();
+        FakeOperation second = new()
+        {
+            TransformFailure = _ => inVerifier ? null : new InvalidDataException("No."),
+            VerifyFailure = new InvalidDataException("No."),
+        };
+        FakeOperation third = new();
+
+        WorkbookFileOutcome<Report> outcome = RunChain(output, input, first, second, third).Single();
+
+        Assert.AreEqual(WorkbookFailureKind.InvalidWorkbook, outcome.FailureKind);
+        Assert.AreEqual("No.", outcome.ErrorMessage);
+        Assert.AreEqual(1, first.VerifyCalls);
+        Assert.AreEqual(0, third.TransformCalls);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(output));
+    }
+
+    [TestMethod]
+    public void CancellationInASecondOperationLeavesNothing()
+    {
+        string input = CreateWorkbook("Book.xlsx");
+        string output = Path.Combine(testDirectory, "out");
+        using CancellationTokenSource cancellation = new();
+        FakeOperation second = new()
+        {
+            OnTransform = _ => cancellation.Cancel(),
+        };
+
+        Assert.ThrowsExactly<WorkbookBatchCanceledException<Report>>(
+            () => WorkbookBatchPipeline.Run(
+                [input],
+                output,
+                "_test",
+                workbook =>
+                {
+                    workbook.Apply(new FakeOperation());
+                    return workbook.Apply(second);
+                },
+                null,
+                cancellation.Token));
+
+        Assert.AreEqual(1, second.TransformCalls);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(output));
+    }
+
+    [TestMethod]
+    public void AChainThatAppliesNothingIsNotPublished()
+    {
+        string input = CreateWorkbook("Book.xlsx");
+        string output = Path.Combine(testDirectory, "out");
+
+        WorkbookFileOutcome<Report> outcome = WorkbookBatchPipeline.Run(
+            [input],
+            output,
+            "_test",
+            _ => new Report("nothing ran"),
+            null,
+            CancellationToken.None).Single();
+
+        Assert.AreEqual(WorkbookFailureKind.Unexpected, outcome.FailureKind);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(output));
+    }
+
+    [TestMethod]
+    public void InspectReadsTheInputItselfAndIsolatesFailures()
+    {
+        string failing = CreateWorkbook("Failing.xlsx");
+        string passing = CreateWorkbook("Passing.xlsm");
+        string[] before = Directory.GetFileSystemEntries(testDirectory);
+
+        IReadOnlyList<WorkbookFileOutcome<Report>> outcomes = WorkbookBatchPipeline.Inspect(
+            [failing, passing, passing, Path.Combine(testDirectory, "Missing.xlsx"), Path.Combine(testDirectory, "Book.csv")],
+            (path, format) => path == failing
+                ? throw new TestFailure(WorkbookFailureKind.UnsupportedWorkbookContent, "No.")
+                : new Report($"{Path.GetFileName(path)} {format}"),
+            null,
+            CancellationToken.None);
+
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                WorkbookFailureKind.UnsupportedWorkbookContent,
+                WorkbookFailureKind.None,
+                WorkbookFailureKind.InvalidInput,
+                WorkbookFailureKind.InvalidInput,
+                WorkbookFailureKind.InvalidInput,
+            },
+            outcomes.Select(outcome => outcome.FailureKind).ToArray());
+        Assert.AreEqual("Passing.xlsm OpenXml", outcomes[1].Changes?.Note);
+        Assert.IsTrue(outcomes.All(outcome => outcome.OutputPath is null));
+        CollectionAssert.AreEqual(before, Directory.GetFileSystemEntries(testDirectory));
+    }
+
+    private static IReadOnlyList<WorkbookFileOutcome<Report>> RunChain(
+        string outputDirectory,
+        string input,
+        params FakeOperation[] operations) =>
+        WorkbookBatchPipeline.Run(
+            [input],
+            outputDirectory,
+            "_test",
+            workbook => operations.Select(workbook.Apply).ToArray()[^1],
+            null,
+            CancellationToken.None);
+
+    private static void RenameSheet(string path, string name)
+    {
+        using SpreadsheetDocument document = SpreadsheetDocument.Open(path, isEditable: true);
+        document.WorkbookPart!.Workbook!.Descendants<Sheet>().Single().Name = name;
+    }
+
     private static IReadOnlyList<WorkbookFileOutcome<Report>> Run(
         FakeOperation operation,
         string outputDirectory,
         params string[] inputs) =>
-        WorkbookBatchPipeline.Run(inputs, outputDirectory, operation, null, CancellationToken.None);
+        WorkbookBatchPipeline.Run(inputs, outputDirectory, "_test", operation, null, CancellationToken.None);
 
     private static byte[] Hash(string path) => SHA256.HashData(File.ReadAllBytes(path));
 
@@ -319,6 +476,8 @@ public sealed class WorkbookBatchPipelineTests
 
         public Action<string> OnTransform { get; init; } = _ => { };
 
+        public Action<WorkbookFile> OnVerify { get; init; } = _ => { };
+
         public Exception? VerifyFailure { get; init; }
 
         public bool Corrupt { get; init; }
@@ -335,14 +494,12 @@ public sealed class WorkbookBatchPipelineTests
 
         public string? LastPath { get; private set; }
 
-        public string OutputNameSuffix => "_test";
-
         public Report Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
             TransformCalls++;
             LastFormat = file.Format;
             LastPath = file.Path;
-            LastInputPath = file.InputPath;
+            LastInputPath = file.SourcePath;
             if (ReportSheet)
             {
                 file.ReportWorksheet("Sheet1");
@@ -366,6 +523,7 @@ public sealed class WorkbookBatchPipelineTests
         public void Verify(WorkbookFile file, Report changes, CancellationToken cancellationToken)
         {
             VerifyCalls++;
+            OnVerify(file);
             if (VerifyFailure is { } failure)
             {
                 throw failure;

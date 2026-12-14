@@ -36,7 +36,8 @@ internal static class XlsbPackage
     /// <summary>
     /// Reopens the package and re-reads the framing of every workbook, worksheet, and table record.
     /// </summary>
-    public static void VerifyCanReopen(string workbookPath, CancellationToken cancellationToken)
+    /// <returns>The sheet names, in workbook order.</returns>
+    public static IReadOnlyList<string> VerifyCanReopen(string workbookPath, CancellationToken cancellationToken)
     {
         try
         {
@@ -44,7 +45,8 @@ internal static class XlsbPackage
             PackagePart workbookPart = GetWorkbookPart(package);
             List<Biff12Record> workbookRecords = ReadAllRecords(workbookPart, cancellationToken);
 
-            foreach ((string relationshipId, _) in ReadSheets(workbookRecords))
+            List<(string RelationshipId, string Name)> sheets = ReadSheets(workbookRecords);
+            foreach ((string relationshipId, _) in sheets)
             {
                 PackagePart? sheetPart = GetRelatedPart(workbookPart, relationshipId, WorksheetRelationship);
                 if (sheetPart is null)
@@ -58,6 +60,8 @@ internal static class XlsbPackage
                     ReadAllRecords(tablePart, cancellationToken);
                 }
             }
+
+            return [.. sheets.Select(sheet => sheet.Name)];
         }
         catch (ArgumentException exception)
         {

@@ -53,17 +53,9 @@ public sealed class FormulaRemovalRequest
                 $"The start row must be between 1 and {MaximumRowNumber:N0}.");
         }
 
-        string[] patterns = (excludedSheetNamePatterns ?? [])
-            .Select(pattern => pattern?.Trim())
-            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
-            .Select(pattern => pattern!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
         InputPaths = Array.AsReadOnly(inputs);
         OutputDirectory = Path.GetFullPath(outputDirectory);
-        StartRow = startRow;
-        ExcludedSheetNamePatterns = Array.AsReadOnly(patterns);
+        Options = FormulaRemovalOptions.Create(startRow, excludedSheetNamePatterns ?? []);
     }
 
     /// <summary>
@@ -79,10 +71,28 @@ public sealed class FormulaRemovalRequest
     /// <summary>
     /// Gets the first row whose cell formulas are converted.
     /// </summary>
-    public int StartRow { get; }
+    public int StartRow => Options.StartRow;
 
     /// <summary>
     /// Gets the case-insensitive sheet-name substrings that remain unchanged.
     /// </summary>
-    public IReadOnlyList<string> ExcludedSheetNamePatterns { get; }
+    public IReadOnlyList<string> ExcludedSheetNamePatterns => Options.ExcludedSheetNamePatterns;
+
+    /// <summary>Gets the part of the request that applies to each workbook.</summary>
+    internal FormulaRemovalOptions Options { get; }
+}
+
+/// <summary>What formula removal does to one workbook, whatever batch or chain it runs in.</summary>
+internal sealed record FormulaRemovalOptions(int StartRow, IReadOnlyList<string> ExcludedSheetNamePatterns)
+{
+    /// <summary>Trims the patterns and drops blank and repeated ones.</summary>
+    public static FormulaRemovalOptions Create(int startRow, IEnumerable<string> excludedSheetNamePatterns) =>
+        new(
+            startRow,
+            Array.AsReadOnly(excludedSheetNamePatterns
+                .Select(pattern => pattern?.Trim())
+                .OfType<string>()
+                .Where(pattern => pattern.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()));
 }
