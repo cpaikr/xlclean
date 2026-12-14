@@ -57,14 +57,21 @@ formula on a kept sheet is also frozen when:
 
 1. a cell, area, column, or row reference it holds is not inside, on its own
    sheet or another kept sheet, including each sheet of a 3-D span;
-2. it calls `OFFSET`, or uses the range operator (`:`) with an operand that
-   is not a literal cell, column, or row, while any kept sheet is limited.
-   Both build a reference whose extent the tool does not compute;
+2. while any kept sheet is limited, it calls a function whose result or reads
+   can reach cells outside its arguments, or uses the range operator (`:`)
+   with an operand that is not a literal cell, column, or row. The tool does
+   not compute what either reads. The functions are `OFFSET`; `SUMIF` and
+   `AVERAGEIF`, which resize their last argument to the size of the first
+   from its first cell (`SUMIF($B$2:$B$12,">0",$C$10)` reads `C10:C20`);
+   `LOOKUP`, whose vector form may do the same; `CELL`, which without a
+   reference reads the active cell; and the XLM functions `ABSREF`,
+   `ACTIVE.CELL`, and `SELECTION`. `ExcelFunctionNames.ReachingPastArguments`
+   holds the list with each Ftab number, for both formats and both verifiers;
 3. it uses a defined name that rule 1 or 2 taints.
 
 `INDEX` returns a reference inside its argument, and the union and
 intersection operators stay inside their operands, so none of them needs a
-rule.
+rule. The functions of rule 2 are the ones known to reach further.
 
 Multi-cell definitions follow [extract.md](extract.md):
 
@@ -72,7 +79,10 @@ Multi-cell definitions follow [extract.md](extract.md):
   defining formula is shifted by the smallest and largest offset of the
   group's range, and the hull of the two must be inside. A shift past the
   sheet edge taints the group. A group whose own range is not fully inside
-  the kept range freezes its kept cells and loses its definition.
+  the kept range freezes its kept cells and loses its definition. While any
+  sheet is limited, a group with a kept cell outside its master's range
+  freezes whole on every kept sheet, since the hull does not cover that cell.
+  Excel never writes one; without a range it changes nothing.
 - **Array and dynamic-array formulas** freeze when their range is not fully
   inside the kept range, which then triggers the spill rule. **Data-table
   formulas** freeze when their range or an input cell is not inside.
@@ -132,9 +142,9 @@ is not affected.
 
 - **Scanner.** It already recognizes cell, column, and row references; it now
   reports each one as a rectangle with a relative flag per coordinate, its
-  sheet prefix or none, and two new flags: calls `OFFSET`, and uses a
-  computed range. Reference text it cannot turn into a rectangle makes the
-  formula unreadable.
+  sheet prefix or none, and two new flags: calls a function of rule 2, and
+  uses a computed range. Reference text it cannot turn into a rectangle makes
+  the formula unreadable.
 - **Taint model.** It takes the kept range of each sheet and applies the
   rules above. It stays pure and is tested without files.
 - **Worksheets.** Pass 1 also judges shared groups by their hull and records
@@ -149,8 +159,9 @@ is not affected.
 - **Token walker.** It decodes `RgceLoc` and `RgceArea` ([MS-XLSB] 2.5.97)
   with their relative flags, the relative forms `PtgRefN` and `PtgAreaN`
   used in shared formulas, names, conditional formats, and validations, and
-  whole-column and whole-row areas. `OFFSET` is its `Ftab` number; a
-  `PtgRange` token is a computed range, since a literal range is a `PtgArea`.
+  whole-column and whole-row areas. A function of rule 2 is its `Ftab`
+  number in a PtgFunc or PtgFuncVar; a `PtgRange` token is a computed range,
+  since a literal range is a `PtgArea`.
 - **Records.** The record tables gain a third class, position-bearing, with
   the layout of each record the table above handles (cells and rows, merged
   cells, hyperlinks, conditional formats, validations, the dimension, auto
@@ -173,7 +184,9 @@ a limited sheet they change as follows.
   output equals the reported `removedCells`.
 - **References.** Re-read from the output alone: every reference in a cell
   formula, a defined name, and a non-cell location is inside, shared groups
-  by their hull, and no formula calls `OFFSET` or computes a range.
+  by their hull, every cell of a shared group is inside its master's range
+  while any sheet is limited, and no formula calls a function of rule 2 or
+  computes a range.
 - **Content.** Every merged cell, hyperlink, conditional format, validation,
   table, pivot table, anchor, and comment of the output is fully inside, and
   every one the source had fully inside is still there.
@@ -181,7 +194,9 @@ a limited sheet they change as follows.
   hyperlinks, and nothing else.
 
 The reference check shares the scanner with the transform, as before. The
-cell comparison and the Excel round trip are the independent checks.
+cell comparison and the Excel round trip are the independent checks, except
+that the `.xlsb` verifier shares the cell-placement and area-parsing code
+(`XlsbKeptRange`, `XlsbExtractRecords`) with the transform.
 
 ## CLI
 
@@ -254,7 +269,9 @@ the code. All of them freeze or fail more, never less.
   `oleObjects`, whose anchors must then be inside. `smartTags`,
   `webPublishItems`, `dataConsolidate`, and any other unclassified child or
   `extLst` entry fail the file. A row or cell without an `r` attribute fails
-  rather than be placed by order.
+  rather than be placed by order, and so does any child of `sheetData` that
+  is not a row or any child of a row that is not a cell; the verifier
+  rejects them too.
 - **Cell watches and scenarios in `.xlsb`** fail as unknown records on every
   sheet, limited or not, so their table rows apply to `.xlsx` only.
 - **`.xlsb` coordinates**: a coordinate the walker cannot place is reported
@@ -267,6 +284,13 @@ the code. All of them freeze or fail more, never less.
   formula.
 - **Pivot tables**: the location is widened to cover page fields above the
   body (rows) and beside it (columns), which only fails more.
+- **Hyperlinks to deleted cells** of a kept sheet get their own warning
+  (`SheetExtractionEngine.HyperlinkOutsideRangeWarningPhrase`, "point to
+  cells outside the kept ranges"); the removed-sheet warning counts only
+  locations a model of the same request without kept ranges also taints.
+- **Shared cells outside the master's range**: `.xlsx` freezes the group and
+  checks it as described above. `.xlsb` already froze a PtgExp cell its
+  range does not cover, with or without ranges, and its verifier rejects one.
 - **Frozen counts differ between formats** for the same workbook: Excel shares
   a formula over three to five cells in `.xlsx` but writes it cell by cell in
   `.xlsb`, and an `.xlsb` array's other cells are formula records. Kept and
@@ -278,10 +302,17 @@ the code. All of them freeze or fail more, never less.
   `ISFORMULA`) changes its result when that cell is frozen. This is true of
   `extract` without ranges too and is not handled.
 - A hyperlink to a deleted cell of a kept sheet stays and leads to an empty
-  cell.
+  cell; a warning gives their count.
+- `INDIRECT` or a sheet-set function in a conditional format, a validation,
+  or a kept defined name stays with the existing warning, as it does for
+  removed sheets. Its target cannot be resolved, so with a range it may read
+  a deleted cell.
+- Rich-data parts (`xl/richData`, in-cell images) keep the values of deleted
+  cells that had rich values, as they do for removed sheets.
 - Over-freezing is expected with ranges: whole-column lookups into a limited
-  sheet, `OFFSET`-based dynamic names, and formulas filled down past the
-  range all become values or are deleted.
+  sheet, `OFFSET`-based dynamic names, any `SUMIF` or `LOOKUP` on a kept
+  sheet, and formulas filled down past the range all become values or are
+  deleted.
 
 ## Unverified
 

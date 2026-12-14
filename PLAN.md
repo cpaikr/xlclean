@@ -125,7 +125,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   control, pivot table) that reads one fails the file, because it cannot be
   frozen. The one exception is `INDIRECT` or a sheet-set function inside a
   conditional format or validation: its target cannot be resolved either, so
-  it stays and is counted in a warning. A spill reference (`A1#`) freezes,
+  it stays and is counted in a warning, and with `--range` it may read a
+  deleted cell. A spill reference (`A1#`) freezes,
   or fails such a location, whenever any array formula freezes.
 - `extract --range` keeps one rectangle of a sheet at its own addresses and
   deletes the rest. A kept formula that may read a deleted cell freezes, a
@@ -320,7 +321,15 @@ files, without modifying source workbooks or overwriting earlier outputs.
   exercised: the GUI archive and GUI upgrade, the README install commands,
   and the Linux archive outside CI.
 - `extract --range` (2026-12-14, branch `feat/extract-range`, before release):
-  979 tests pass (Core 781, CLI 117, App 41, Update 40). The built CLI ran 25
+  1021 tests pass (Core 823, CLI 117, App 41, Update 40). Two independent
+  reviews then found references that could still read a deleted cell, all
+  fixed with tests in both formats: `SUMIF`, `AVERAGEIF`, `LOOKUP`, `CELL`,
+  `ABSREF`, `ACTIVE.CELL`, and `SELECTION` now freeze like `OFFSET`; an
+  `.xlsx` cell sharing a formula from outside its master's `ref` freezes its
+  group; and the `.xlsx` verifier fails non-row content in a limited sheet's
+  `sheetData`. Hyperlinks to deleted cells got their own warning, and the
+  help no longer says `.xlsb` fails with a range. These fixes came after the
+  Excel round trips below and were not rechecked in Excel. The built CLI ran 25
   `.xlsx` cases over the Excel-saved `ExtractRange.xlsx` and
   `ExtractRangeContent.xlsx` fixtures: eight on `ExtractRange` (`Data`
   limited to `B2:F12`, `A:C`, `3:9`, and `H1:H5` with no cell left; `Shared`
@@ -347,7 +356,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   and OLE objects on a limited sheet, `oneCellAnchor` drawings (they fail by
   design), and real-world samples. The `.xlsb` outputs were checked the same
   way earlier the same day (15 outputs, no repair, equal values before and
-  after `CalculateFull`); the `.xlsb` changes since then are tests only.
+  after `CalculateFull`); the `.xlsb` changes between that check and the
+  reviews are tests only.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
