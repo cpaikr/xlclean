@@ -135,6 +135,19 @@ public sealed class XlsbExtractRangeVerifierTests
     }
 
     [TestMethod]
+    public void RejectsADimensionMovedAfterTheCells()
+    {
+        // The worksheet grammar places BrtWsDim only before the cell table. The source's dimension
+        // is moved to directly before the cells, so the records around them read the same in
+        // order and only the side of the cell table differs.
+        Extraction extraction = Extract("ExtractRange.xlsb", DataAndOther, "Data", "B2:F12");
+        Edit(extraction.Source, SheetUri(extraction.Source, "Data"), records => MoveDimension(records, XlsbExtractRecords.BeginSheetData, 0));
+        extraction.EditSheet("Data", records => MoveDimension(records, XlsbExtractRecords.EndSheetData, 1));
+
+        extraction.AssertRejected($"binary record {XlsbExtractRecords.SheetDimension} is missing or out of order");
+    }
+
+    [TestMethod]
     public void RejectsAKeptFormulaThatReadsOutsideTheRange()
     {
         // C3 is =A2+1.
@@ -310,6 +323,15 @@ public sealed class XlsbExtractRangeVerifierTests
             () => extraction.Verify(new Dictionary<string, CellArea> { ["Data"] = CellArea.Parse("B2:F12"), ["Gone"] = CellArea.Parse("A1") }));
 
         StringAssert.Contains(exception.Message, "Gone");
+    }
+
+    private static List<Biff12Record> MoveDimension(List<Biff12Record> records, int type, int offset)
+    {
+        int at = records.FindIndex(record => record.Type == XlsbExtractRecords.SheetDimension);
+        Biff12Record dimension = records[at];
+        records.RemoveAt(at);
+        records.Insert(records.FindIndex(record => record.Type == type) + offset, dimension);
+        return records;
     }
 
     private static string CellReference(List<Biff12Record> records, int index)

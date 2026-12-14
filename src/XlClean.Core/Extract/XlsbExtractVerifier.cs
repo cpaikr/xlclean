@@ -432,8 +432,8 @@ internal static class XlsbExtractVerifier
         using Stream outputStream = outputSheet.Part!.GetStream(FileMode.Open, FileAccess.Read);
         IEnumerable<Biff12Record> sourceAll = Records(new Biff12Reader(new BufferedStream(sourceStream)), cancellationToken);
         IEnumerable<Biff12Record> outputAll = Records(new Biff12Reader(new BufferedStream(outputStream)), cancellationToken);
-        List<Biff12Record> sourceAround = [];
-        List<Biff12Record> outputAround = [];
+        (List<Biff12Record> Before, List<Biff12Record> After) sourceAround = ([], []);
+        (List<Biff12Record> Before, List<Biff12Record> After) outputAround = ([], []);
         IEnumerable<(Biff12Record Record, bool Outside)> sourceRecords = range is null
             ? sourceAll.Select(record => (record, false))
             : Cells(XlsbKeptRange.PlaceCells(sourceAll, range, sourceSheet.Name), sourceAround);
@@ -655,17 +655,23 @@ internal static class XlsbExtractVerifier
         structure.Finish();
         if (range is not null)
         {
-            List<XlsbUnit> outputUnits;
+            // Each side of the cell table is compared on its own: the grammar places a record on
+            // one side only, such as BrtWsDim before the cells.
+            LimitedSheet limited = new(range, outputExtent, outputSheet.Position, formulas);
+            CompareUnits(where, XlsbKeptRange.Parse(sourceAround.Before, sourceSheet.Name), ParseOutput(outputAround.Before), limited);
+            CompareUnits(where, XlsbKeptRange.Parse(sourceAround.After, sourceSheet.Name), ParseOutput(outputAround.After), limited);
+        }
+
+        List<XlsbUnit> ParseOutput(List<Biff12Record> records)
+        {
             try
             {
-                outputUnits = XlsbKeptRange.Parse(outputAround, outputSheet.Name);
+                return XlsbKeptRange.Parse(records, outputSheet.Name);
             }
             catch (Exception exception) when (exception is InvalidDataException or ExtractFailureException)
             {
                 throw new ExtractVerificationException($"In {where}, the records around the cells cannot be read: {exception.Message}");
             }
-
-            CompareUnits(where, XlsbKeptRange.Parse(sourceAround, sourceSheet.Name), outputUnits, new LimitedSheet(range, outputExtent, outputSheet.Position, formulas));
         }
 
         // Reads the output record just compared, places it, and moves to the next.
@@ -733,21 +739,25 @@ internal static class XlsbExtractVerifier
     }
 
     // The cell table of a sheet's records, BrtBeginSheetData to BrtEndSheetData; every other
-    // record goes to around.
-    private static IEnumerable<(Biff12Record Record, bool Outside)> Cells(IEnumerable<(Biff12Record Record, bool Outside)> records, List<Biff12Record> around)
+    // record goes to around, before or after the first cell table.
+    private static IEnumerable<(Biff12Record Record, bool Outside)> Cells(
+        IEnumerable<(Biff12Record Record, bool Outside)> records,
+        (List<Biff12Record> Before, List<Biff12Record> After) around)
     {
         bool inCells = false;
+        bool seenCells = false;
         foreach ((Biff12Record record, bool outside) in records)
         {
             inCells |= record.Type == XlsbExtractRecords.BeginSheetData;
             if (inCells)
             {
+                seenCells = true;
                 yield return (record, outside);
                 inCells = record.Type != XlsbExtractRecords.EndSheetData;
             }
             else
             {
-                around.Add(record);
+                (seenCells ? around.After : around.Before).Add(record);
             }
         }
     }
