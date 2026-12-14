@@ -179,6 +179,22 @@ public sealed class OpenXmlExtractRangeVerifierTests
     }
 
     [TestMethod]
+    public void RejectsSheetDataContentThatIsNotARow()
+    {
+        Edit(WorksheetUri(0), "</sheetData>", "<extLst /></sheetData>");
+
+        AssertRejected("has 'extLst' in its sheetData, which is not a row");
+    }
+
+    [TestMethod]
+    public void RejectsRowContentThatIsNotACell()
+    {
+        Edit(WorksheetUri(0), """<c r="B2">""", """<extLst /><c r="B2">""");
+
+        AssertRejected("has 'extLst' in row 2, which is not a cell");
+    }
+
+    [TestMethod]
     public void RejectsTheKeptRelationshipOfADroppedHyperlink()
     {
         using (Package package = Package.Open(output, FileMode.Open, FileAccess.ReadWrite))

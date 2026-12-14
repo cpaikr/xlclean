@@ -368,12 +368,6 @@ internal static class OpenXmlExtractVerifier
                     CellArea cell = CellArea.Cell(row, CellColumn(outputCells[index], row, output.Name));
                     extent = extent?.Union(cell) ?? cell;
                 }
-
-                if (!sourceRow.Elements().Where(child => child.Name != Main + "c").Select(child => CanonicalXml.Of(child))
-                    .SequenceEqual(outputRow.Elements().Where(child => child.Name != Main + "c").Select(child => CanonicalXml.Of(child))))
-                {
-                    throw Changed(output, $"changed row {row}");
-                }
             }
 
             if (hasOutputRow)
@@ -688,16 +682,35 @@ internal static class OpenXmlExtractVerifier
         return (root, content);
     }
 
-    // Each row of the worksheet, whole.
+    // The rows of a limited sheet's sheetData. Anything else there, or in a row besides its cells,
+    // fails: nothing places it within the kept range.
     private static IEnumerable<XElement> Rows(PackagePart part)
     {
         using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
+        bool inSheetData = false;
         while (!reader.EOF)
         {
-            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 2 && reader.LocalName == "row" && reader.NamespaceURI == Main.NamespaceName)
+            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1)
             {
-                yield return (XElement)XNode.ReadFrom(reader);
+                inSheetData = reader.LocalName == "sheetData" && reader.NamespaceURI == Main.NamespaceName;
+            }
+            else if (reader.NodeType == XmlNodeType.Element && reader.Depth == 2 && inSheetData)
+            {
+                if (reader.LocalName != "row" || reader.NamespaceURI != Main.NamespaceName)
+                {
+                    throw new ExtractVerificationException(
+                        $"The worksheet '{part.Uri}' of a limited sheet has '{reader.Name}' in its sheetData, which is not a row.");
+                }
+
+                XElement row = (XElement)XNode.ReadFrom(reader);
+                if (row.Elements().FirstOrDefault(child => child.Name != Main + "c") is { } other)
+                {
+                    throw new ExtractVerificationException(
+                        $"The worksheet '{part.Uri}' of a limited sheet has '{other.Name.LocalName}' in row {(string?)row.Attribute("r")}, which is not a cell.");
+                }
+
+                yield return row;
                 continue;
             }
 

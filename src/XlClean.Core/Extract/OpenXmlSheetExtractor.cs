@@ -358,6 +358,15 @@ internal static class OpenXmlSheetExtractor
                 row = RowNumber(reader, sheet.Name);
             }
 
+            // Fail closed: sheetData may hold only rows, and a row only cells, since anything
+            // else would be kept wherever it points.
+            if (range is not null && reader.NodeType == XmlNodeType.Element &&
+                ((reader.Depth == 2 && !IsRow(reader)) || (reader.Depth == 3 && !IsCell(reader))))
+            {
+                throw ExtractFailureException.Unsupported(
+                    $"Sheet '{sheet.Name}' has '{reader.Name}' among its rows and cells, which this tool cannot place within a kept range.");
+            }
+
             if (!IsCell(reader))
             {
                 reader.Read();

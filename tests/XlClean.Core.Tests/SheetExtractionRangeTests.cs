@@ -628,6 +628,19 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("""<row r="2"><c r="B2"><v>1</v></c></row><extLst/>""", "extLst", DisplayName = "sheetData content that is not a row")]
+    [DataRow("""<row r="9"><c r="B9"><v>1</v></c><extLst/></row>""", "extLst", DisplayName = "row content that is not a cell, outside the range")]
+    public async Task ALimitedSheetHoldsOnlyRowsOfCellsInItsSheetData(string rows, string element)
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook().Sheet("Data", rows).Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertFailedWithoutOutput(result, WorkbookFailureKind.UnsupportedWorkbookContent, $"has '{element}' among its rows and cells");
+    }
+
+    [TestMethod]
     public async Task ASheetWithoutARangeKeepsContentALimitedSheetCannotHave()
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");
