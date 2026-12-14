@@ -405,7 +405,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
   the Linux archive outside CI, and the released outputs in Excel (the same
   code was opened in Excel before the release).
 - `run` and `profiles` (2026-12-14, branch `claude/feat-profiles-e43b64`, not
-  released): 1191 tests pass (Core 966, CLI 143, App 42, Update 40). Excel 16,
+  released): 1198 tests pass (Core 973, CLI 143, App 42, Update 40). Excel 16,
   in its own hidden instance, built a workbook with a table, a chart, an array
   formula, defined names, a conditional format, 40 unused styles, and a hidden
   `_xlclean` sheet with five profiles, and saved it as `.xlsx`, `.xlsm`, and
@@ -414,10 +414,14 @@ files, without modifying source workbooks or overwriting earlier outputs.
   cell's `Value2` equaled the source's before and after `CalculateFull`; kept
   formulas kept their text, and number formats and bold matched; cells outside
   a kept range were empty; and Excel re-saved and reopened each one. The
-  sources were unchanged and no other file was left in the output folder. Not
-  verified: a real VBA project (the tests add a synthetic one to both formats,
-  as for `extract`), a `keep-vba` output in Excel, real-world workbooks, and
-  the Linux executable outside CI.
+  sources were unchanged and no other file was left in the output folder. An
+  independent review found that a rule cell ending in a carriage return, which
+  Excel saves as `_x000D_` in `.xlsx`, was read as a different profile; that is
+  fixed, and the round trip was repeated on the fixed build. Not verified: a
+  real VBA project (the tests add a synthetic one to both formats, as for
+  `extract`), a `keep-vba` output in Excel, real-world workbooks, the Linux
+  executable outside CI, and the two new skill eval cases, which have not been
+  run.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.

@@ -69,9 +69,10 @@ Under `run` and `profiles` it also covers the rules in the workbook's
   one was meant; do not substitute a near match.
 - "Row n" or "Cell X" "of the '_xlclean' sheet": a rule the tool does not
   recognize, such as a misspelled step, a value an option does not take, or a
-  formula in columns A to D. One bad row fails every profile of the file, so
-  that a rule is never skipped silently. Report the message and the correction
-  it implies. The owner corrects the sheet in Excel; edit it only when asked.
+  formula or line break in columns A to D. One bad row fails every profile of
+  the file, so that a rule is never skipped silently. Report the message and
+  the correction it implies. The owner corrects the sheet in Excel; edit it
+  only when asked.
 - "has no sheet named": a sheet was renamed or removed after the rule was
   written. `profiles` names the profile ("Profile 'x' cannot run").
 
@@ -152,9 +153,10 @@ was removed" means the copy carries no macro code: shapes, controls, or a
 custom ribbon the warnings count no longer work. Cell formulas that called its
 functions now hold their saved values, and such formulas in conditional
 formats or validations show errors after recalculation. If the user needs the
-macros or live functions in
-the copy, run the same extraction again with `--keep-vba` into the output
-directory and report the new `output` path. With `--keep-vba`, "The VBA
+macros or live functions in the copy, run the same extraction again with
+`--keep-vba` into the output directory and report the new `output` path. `run`
+has no such option: the owner adds an `extract`, `keep-vba`, `yes` row to the
+profile in Excel and runs it again. With `--keep-vba` or that row, "The VBA
 project was kept unchanged" means the code was not checked: macros that name
 removed sheets fail, and the project may hold code the user did not mean to
 share, so say so rather than calling the copy clean.

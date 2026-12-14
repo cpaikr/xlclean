@@ -12,10 +12,10 @@ more named **profiles**, so that one command cleans a folder of workbooks that
 each need different treatment:
 
 ```powershell
-xlclean run --profile client --output .\out .\*.xlsx
+xlclean run --profile client --output .\out (Get-ChildItem *.xlsx)
 ```
 
-Today that takes a script per project that repeats each workbook's sheet
+Without it, that takes a script per project that repeats each workbook's sheet
 names, ranges, and options. The rules then live apart from the file they
 describe and drift when the file changes. A workbook often needs several
 outputs for different readers (a client copy, an internal copy), which is why
@@ -146,6 +146,8 @@ xlclean profiles <workbook>...
 
 ## Order
 
+Steps 1 to 4 are built; the GUI picker is not.
+
 1. Sheet reader and validator for `.xlsx`/`.xlsm` and `.xlsb`, and
    `xlclean profiles`.
 2. Chain the engines on one temporary copy with a single publish.
@@ -216,9 +218,9 @@ isolation of failures but writes nothing.
 - A warning that two steps word identically (manual calculation) is reported
   once. The "VBA project was removed" warning now names the `keep-vba` option
   without the dashes, so that it fits a command line and a rule row.
-- PowerShell on Windows passes `.\*.xlsx` to a program unexpanded, and the CLI
-  does not expand it, so the example in [Goal](#goal) needs
-  `(Get-ChildItem *.xlsx)` there.
+- The design's example passed `.\*.xlsx`. PowerShell on Windows hands that to a
+  program unexpanded and the CLI does not expand it, so the example in
+  [Goal](#goal) now uses `Get-ChildItem`.
 
 ### `profiles`
 
