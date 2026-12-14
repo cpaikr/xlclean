@@ -1,9 +1,9 @@
 # xlclean profiles: cleaning rules kept inside the workbook
 
-Status: designed 2026-12-14; not built, and not started until the
-`extract --range` work has settled, because the schema mirrors the `extract`
-options. [PLAN.md](../PLAN.md) owns current state; this document owns the
-design.
+Status: designed and built 2026-12-14 for `.xlsx`, `.xlsm`, `.xlsb`, and the
+CLI; not released, and not in the GUI. [PLAN.md](../PLAN.md) owns current
+state; this document owns the design. [As built](#as-built) records what the
+design left open and where the implementation differs from it.
 
 ## Goal
 
@@ -154,6 +154,79 @@ xlclean profiles <workbook>...
 5. A profile picker in the GUI. It also gives the GUI `extract` without a
    sheet and range picker.
 
+## As built
+
+The code is in `src/XlClean.Core/Profiles/`: `RuleSheetReader` reads the cells
+of either format, `RuleSheetParser` turns rows into profiles, and
+`ProfileEngine` runs or lists them.
+
+### Pipeline
+
+`WorkbookBatchPipeline` could not chain operations: it ran one, and its
+verifier compared the result with the input. A batch now processes each file
+through a `StagedWorkbook`, whose `Apply` transforms the one staged copy and
+verifies it at once. The first operation is compared with the input; a later
+one with a copy of the staged file taken before it ran, which is deleted when
+its verifier finishes. `values`, `styles`, and `extract` use the same path with
+one operation. `profiles` uses `Inspect`, which shares the path checks and the
+isolation of failures but writes nothing.
+
+### The sheet
+
+- The whole sheet is checked on every run, rows of other profiles included, so
+  a mistake does not wait for the day its profile runs. A sheet name that does
+  not exist in the workbook is the exception: `run` finds it only for the
+  profile it runs, as `extract` does.
+- `C1` and `D1` must be blank. `A1`, `B1`, and the headers are compared
+  trimmed and without regard to case. A cell that holds only spaces is blank.
+- `keep-vba` takes exactly `yes`; `value` is never trimmed or case-folded.
+- A row with a blank option may repeat. `start-row` and `keep-vba` may not,
+  even with the same value.
+- A number is read as its shortest text (`2024`, `1.5`) and a Boolean as `TRUE`
+  or `FALSE`. An error value and an ISO 8601 date cell are `invalid-input`.
+  Excel stores a date as a number, so a sheet name that looks like a date must
+  be typed as text; otherwise the profile names a sheet such as `46000`, which
+  does not exist.
+- In `.xlsb` the result cells of a what-if data table are plain values, so a
+  data table over `A:D` counts as a formula. A record type the tool does not
+  know among the cells fails as `unsupported-workbook-content`.
+- A sheet with valid headers and no settings is valid and has no profiles:
+  `profiles` lists none, and `run` fails because the requested one is missing.
+
+### `run`
+
+- The output name and `changes.profile` use the name as typed after
+  `--profile`. `profiles` lists the name as its first row writes it.
+- A `--profile` name no profile could have is a usage error (exit 2).
+- A profile without `sheet` or `range` rows keeps every sheet, so it fails as
+  `unsupported-workbook-content` on a workbook with a chart, dialog, or Excel
+  4.0 macro sheet, which `extract` cannot keep. `sheet` rows that name the
+  worksheets to keep avoid that. A workbook with no other sheet than
+  `_xlclean` is `invalid-input`.
+- A warning that two steps word identically (manual calculation) is reported
+  once. The "VBA project was removed" warning now names the `keep-vba` option
+  without the dashes, so that it fits a command line and a rule row.
+- PowerShell on Windows passes `.\*.xlsx` to a program unexpanded, and the CLI
+  does not expand it, so the example in [Goal](#goal) needs
+  `(Get-ChildItem *.xlsx)` there.
+
+### `profiles`
+
+- A valid file has `status` `valid`, with `output` and `changes` `null`. A
+  `profiles` array, only in this command's result, holds
+  `{ "name", "extract", "values", "styles" }` for each profile: `extract` is
+  `{ "sheets", "ranges", "keepVba" }`, `values` is
+  `{ "startRow", "exclude" }` or `null`, and `styles` is `{}` or `null`.
+- It also makes `extract`'s choice of sheets for every profile, so a missing
+  sheet, a kept sheet that is not a worksheet, or a profile that keeps only
+  hidden sheets fails the file. It does not predict what a step finds later,
+  such as a slicer or a formula without a saved value.
+
+### Kept rule sheet
+
+The warning of `values`, `styles`, and `extract` comes from the pipeline, which
+knows the sheets of every copy it verified. The GUI shows it in Korean.
+
 ## Limits
 
 - A workbook that `extract` refuses (slicers, a timeline, a Power Pivot data
@@ -165,6 +238,7 @@ xlclean profiles <workbook>...
 
 ## Unverified
 
-- Whether `WorkbookBatchPipeline` can run several engines on one temporary
-  copy as it stands, or needs a change to do so. The code was not read for
-  this design.
+- A real VBA project. The tests use a synthetic one in both formats, as for
+  `extract`, and no `keep-vba` output was opened in Excel.
+- Real-world workbooks. The Excel round trip used workbooks built for it (see
+  [PLAN.md](../PLAN.md#validation)).

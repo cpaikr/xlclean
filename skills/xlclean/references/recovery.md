@@ -60,6 +60,23 @@ the workbook's sheet list and ask the user which sheets they meant; do not
 substitute a near match. Every workbook of one run must have every named
 sheet, so run workbooks with different sheet names separately.
 
+Under `run` and `profiles` it also covers the rules in the workbook's
+`_xlclean` sheet:
+
+- "has no '_xlclean' sheet": the workbook carries no rules. Do not copy rules
+  from another workbook; ask whether to use a plain command instead.
+- "has no profile": the message lists the profiles the sheet has. Ask which
+  one was meant; do not substitute a near match.
+- "Row n" or "Cell X" "of the '_xlclean' sheet": a rule the tool does not
+  recognize, such as a misspelled step, a value an option does not take, or a
+  formula in columns A to D. One bad row fails every profile of the file, so
+  that a rule is never skipped silently. Report the message and the correction
+  it implies. The owner corrects the sheet in Excel; edit it only when asked.
+- "has no sheet named": a sheet was renamed or removed after the rule was
+  written. `profiles` names the profile ("Profile 'x' cannot run").
+
+After a correction, run `profiles` on the file before `run`.
+
 ## `unsupported-workbook-content` (styles, extract)
 
 The workbook contains something whose style references this tool does not
@@ -101,6 +118,13 @@ sheet:
 
 A wider range or a removed item changes what is shared, so let the user
 choose; do not pick a range yourself.
+
+Under `run` every profile extracts, so all of the above applies even to a
+profile that only lists `values` or `styles`. "only worksheets can be kept"
+means the profile names no sheet and the workbook has a chart or macro sheet:
+the owner can add `sheet` rows for the worksheets to keep. For the rest,
+`values` or `styles` run as plain commands may still work, but they keep the
+`_xlclean` sheet and the VBA project, so offer that rather than doing it.
 
 ## `file-access`
 

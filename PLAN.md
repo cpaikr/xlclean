@@ -5,8 +5,9 @@ agent-facing CLI and consumer skill are designed in
 [plans/agent-cli.md](plans/agent-cli.md). The `xlclean` rename and
 XLStylesTool-style cleanup are designed in
 [plans/style-cleanup.md](plans/style-cleanup.md), self-upgrade of the CLI
-and GUI in [plans/self-upgrade.md](plans/self-upgrade.md), and sheet
-extraction in [plans/extract.md](plans/extract.md).
+and GUI in [plans/self-upgrade.md](plans/self-upgrade.md), sheet extraction
+in [plans/extract.md](plans/extract.md), and cleaning profiles kept in a
+workbook in [plans/profiles.md](plans/profiles.md).
 
 ## Goal
 
@@ -101,6 +102,16 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
 - [x] Release 4.4.0 with `extract --range` and the named pivot-source fix
   (2026-12-14).
+- [x] Design profiles: cleaning rules in a workbook's own `_xlclean` sheet
+  ([plans/profiles.md](plans/profiles.md), 2026-12-14).
+- [x] Read and validate the `_xlclean` sheet in both formats, and
+  `xlclean profiles`.
+- [x] Chain several operations on one staged copy in `WorkbookBatchPipeline`,
+  each checked against what the one before it left, with a single publish.
+- [x] `xlclean run --profile`, and a warning when the output of `values`,
+  `styles`, or `extract` still holds the `_xlclean` sheet.
+- [ ] Release `run` and `profiles`.
+- [ ] Add a profile picker to the GUI.
 
 ## Product constraints
 
@@ -136,6 +147,12 @@ files, without modifying source workbooks or overwriting earlier outputs.
   the range or crosses its edge without being removable (tables, pivot
   tables, drawings, comments, controls) fails the file
   ([plans/extract-range.md](plans/extract-range.md)).
+- `run` takes its rules only from the workbook's `_xlclean` sheet. Every
+  profile runs `extract`, which removes that sheet and, without a `keep-vba`
+  row, the VBA project; then `values` and `styles` when the profile has them.
+  The sheet is read strictly and as a whole: anything unrecognized in any
+  profile fails the file, and a formula in `A:D` is never read for its saved
+  value. The tool never writes the sheet.
 - Windows is required only for the graphical app. The conversion engine and
   command-line workflow remain independently testable.
 - The CLI is a versioned process API. Stdout is one newline-terminated JSON
@@ -387,6 +404,21 @@ files, without modifying source workbooks or overwriting earlier outputs.
   exercised: the GUI archive and GUI upgrade, the README install commands,
   the Linux archive outside CI, and the released outputs in Excel (the same
   code was opened in Excel before the release).
+- `run` and `profiles` (2026-12-14, branch `claude/feat-profiles-e43b64`, not
+  released): 1191 tests pass (Core 966, CLI 143, App 42, Update 40).
+  Excel 16, in its own hidden instance, built a
+  workbook with a table, a chart, an array formula, defined names, a
+  conditional format, 40 unused styles, and a hidden `_xlclean` sheet with five
+  profiles, and saved it as `.xlsx`, `.xlsm`, and `.xlsb`. The built CLI ran
+  every profile on each. The 15 outputs opened with no repair log or
+  "[Repaired]" caption and without the rule sheet; every kept cell's `Value2`
+  equaled the source's before and after `CalculateFull`; kept formulas kept
+  their text, and number formats and bold matched; cells outside a kept range
+  were empty; and Excel re-saved and reopened each one. The sources were
+  unchanged and no other file was left in the output folder. Not verified: a
+  real VBA project (the tests add a synthetic one to both formats, as for
+  `extract`), a `keep-vba` output in Excel, real-world workbooks, and the
+  Linux executable outside CI.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.

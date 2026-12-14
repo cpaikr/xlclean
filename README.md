@@ -15,6 +15,10 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
   수식도 값으로 바꿉니다. 시트에서 한 직사각형 영역만 남길 수도 있으며
   (`--range`), 지운 셀을 읽는 수식은 같은 방식으로 값으로 바꿉니다. 자세한
   규칙은 [시트 추출 범위](#시트-추출-범위)에 있습니다.
+- **프로필 실행**(`xlclean run`): 통합 문서 안의 `_xlclean` 시트에 적어 둔
+  규칙대로 시트 추출, 수식 변환, 스타일 정리를 한 번에 실행합니다. 파일마다
+  규칙이 달라도 명령 하나로 여러 파일을 처리합니다. 시트를 만드는 방법은
+  [프로필](#프로필)에 있습니다.
 
 > `values`와 `extract`는 수식을 계산하지 않습니다. Excel에서 통합 문서를 다시 계산하고
 > 저장한 뒤 사용하세요. 특히 수동 계산 모드인 파일은 저장된 값이 오래되었을 수
@@ -29,11 +33,12 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
   않습니다. 배치의 다른 파일은 계속 처리합니다.
 - 기존 파일과 앞서 만든 출력은 덮어쓰지 않습니다. `Book.xlsx`의 첫 출력은
   `Book_수식제거.xlsx`(`values`), `Book_스타일정리.xlsx`(`styles`),
-  `Book_시트추출.xlsx`(`extract`)이고, 다음 충돌은 `Book_수식제거 (2).xlsx`처럼
-  번호가 붙습니다.
+  `Book_시트추출.xlsx`(`extract`), `Book_<프로필 이름>.xlsx`(`run`)이고, 다음
+  충돌은 `Book_수식제거 (2).xlsx`처럼 번호가 붙습니다.
 - 취소 전에 완료된 출력은 유지하고, 처리 중이던 임시 파일은 정리합니다.
 - `values`와 `styles`는 `.xlsm`과 `.xlsb`의 VBA 프로젝트를 그대로 둡니다.
-  `extract`는 `--keep-vba`를 지정하지 않으면 VBA 프로젝트를 지웁니다.
+  `extract`는 `--keep-vba`를 지정하지 않으면, `run`은 프로필에 `keep-vba` 행이
+  없으면 VBA 프로젝트를 지웁니다.
 
 지원 형식은 `.xlsx`, `.xlsm`, `.xlsb`(Excel 바이너리 통합 문서)입니다. 출력은
 입력과 같은 형식으로 저장합니다. 이전 형식인 `.xls`, CSV 등은 지원하지 않습니다.
@@ -215,11 +220,108 @@ Windows용 GUI와 자동화용 CLI를 함께 제공합니다.
 
 GUI는 아직 시트 추출을 제공하지 않습니다. CLI를 쓰세요.
 
+## 프로필
+
+`run`은 통합 문서가 스스로 가지고 있는 규칙대로 그 파일을 정리합니다. 규칙은
+`_xlclean`이라는 시트에 적고, 이름을 붙인 **프로필**로 묶습니다. 한 통합 문서에
+고객용, 내부용처럼 프로필을 여러 개 둘 수 있습니다. 규칙이 파일과 함께 다니므로
+파일마다 남길 시트와 옵션이 달라도 명령은 하나면 됩니다.
+
+프로필은 다음 단계를 항상 이 순서로 실행하고, 마지막 결과 하나만 게시합니다.
+
+1. **`extract`**: 모든 프로필이 실행합니다. `_xlclean` 시트와 VBA 프로젝트를
+   지웁니다. 남길 시트를 적었으면 그 시트만, 적지 않았으면 `_xlclean`을 뺀 모든
+   시트를 남깁니다.
+2. **`values`**: 프로필에 있으면 남은 시트의 수식을 값으로 바꿉니다.
+3. **`styles`**: 프로필에 있으면 스타일을 정리합니다.
+
+각 단계는 같은 이름의 명령과 똑같이 동작합니다. 바꾸는 범위, 게시 전 확인,
+실패하는 경우, 경고가 모두 위에서 설명한 대로입니다. 한 단계라도 실패하면 그
+파일은 아무것도 게시하지 않습니다.
+
+### `_xlclean` 시트 만들기
+
+이 도구는 원본을 바꾸지 않으므로 시트는 Excel에서 직접 만듭니다. 이름이
+`_xlclean`인 워크시트를 추가하고 다음처럼 적습니다. 시트는 숨겨도 됩니다.
+
+| | A | B | C | D | E |
+| ---: | --- | --- | --- | --- | --- |
+| **1** | xlclean | 1 | | | |
+| **2** | profile | step | option | value | 메모 |
+| **3** | client | extract | sheet | 요약 | |
+| **4** | client | extract | range | 데이터!A1:F200 | G열부터 내부 원가 |
+| **5** | client | values | | | |
+| **6** | client | styles | | | |
+| **7** | internal | values | start-row | 2 | |
+| **8** | internal | values | exclude | TF | |
+
+`client`는 `요약` 시트와 `데이터` 시트의 `A1:F200`만 남기고, 수식을 모두 값으로
+바꾸고, 스타일을 정리합니다. `internal`은 `_xlclean`을 뺀 모든 시트를 남기고,
+이름에 `TF`가 들어간 시트와 1행을 뺀 나머지 수식을 값으로 바꿉니다.
+
+- `A1`은 `xlclean`, `B1`은 규칙 형식의 버전 `1`이고, 2행은 위와 같은
+  머리글입니다. 3행부터 한 행에 설정을 하나씩 적습니다. 빈 행은 건너뛰고,
+  `E`열부터는 읽지 않으므로 메모에 쓸 수 있습니다.
+- `option`을 비운 행은 그 단계를 기본값으로 켭니다. 옵션을 적은 행도 단계를
+  켭니다. 행의 순서는 실행 순서에 영향을 주지 않습니다.
+- `profile`, `step`, `option`은 대소문자와 앞뒤 공백을 구분하지 않습니다.
+  `value`는 적힌 그대로 씁니다.
+- 프로필 이름은 출력 파일 이름에 들어가므로 글자(한글 포함), 숫자, `-`, `_`만
+  쓸 수 있습니다.
+- `A:D`에는 글자와 숫자만 직접 입력합니다. 수식은 저장된 값이 오래되었을 수
+  있어 받지 않습니다. `3-1`처럼 Excel이 날짜로 바꾸는 시트 이름은 셀 서식을
+  텍스트로 바꾼 뒤 입력하세요.
+
+| step | option | value | 반복 |
+| --- | --- | --- | --- |
+| `extract` | `sheet` | 남길 시트 이름. `--sheet`와 같습니다. | 가능 |
+| `extract` | `range` | `데이터!A1:F200`. `--range`와 같습니다. | 시트마다 한 번 |
+| `extract` | `keep-vba` | `yes`. VBA 프로젝트를 남깁니다. | 불가 |
+| `values` | `start-row` | `1`~`1048576`. `--start-row`와 같습니다. | 불가 |
+| `values` | `exclude` | 시트 이름 조각. `--exclude`와 같습니다. | 가능 |
+| `styles` | (없음) | | |
+
+### 프로필 확인과 실행
+
+`profiles`는 시트를 읽어 프로필과 설정을 보여 주기만 하고 파일을 만들지
+않습니다. 시트를 만들거나 고친 뒤에 먼저 실행해 보세요.
+
+```powershell
+xlclean profiles .\Model.xlsx
+xlclean run --profile client --output .\out .\Model.xlsx
+```
+
+PowerShell은 `*.xlsx`를 풀어서 넘기지 않으므로 폴더 전체는 다음처럼 지정합니다.
+
+```powershell
+xlclean run --profile client --output .\out (Get-ChildItem *.xlsx)
+```
+
+- `run`은 통합 문서마다 그 파일의 `_xlclean` 시트에서 같은 이름의 프로필을
+  찾습니다. 시트나 프로필이 없는 파일은 `invalid-input`으로 실패하고 나머지는
+  계속 처리합니다.
+- 시트는 엄격하게 읽습니다. 모르는 단계나 옵션, 잘못된 값, 수식이 하나라도
+  있으면 다른 프로필의 행이어도 파일 전체가 `invalid-input`으로 실패하며,
+  메시지에 행이나 셀이 나옵니다. 규칙을 빠뜨린 채 공유용 사본을 만들지 않기
+  위해서입니다.
+- 시트 이름을 바꾸면 프로필의 이름도 고쳐야 합니다. 프로필이 없는 시트를
+  가리키면 `run`은 그 프로필에서, `profiles`는 바로 실패합니다.
+- `_xlclean`을 읽는 수식은 지운 시트를 읽는 수식이므로 값으로 바꿉니다.
+- `extract`가 처리하지 않는 통합 문서(슬라이서, Power Pivot 데이터 모델 등)는
+  `values`만 있는 프로필로도 실패합니다. 이런 파일에는 `xlclean values`나
+  `xlclean styles`를 직접 쓰세요. 차트 시트가 있는 통합 문서는 남길 워크시트를
+  `sheet` 행에 적어야 합니다.
+- `values`, `styles`, `extract` 명령은 이 시트의 규칙을 쓰지 않습니다. 출력에
+  `_xlclean` 시트가 남으면 경고합니다.
+
+4.4.0 이하에는 `run`과 `profiles`가 없습니다.
+
 ## Windows GUI
 
 릴리스의 `xlclean-gui-<version>-win-x64.zip`을 풀고 `XlClean.exe`를 실행합니다.
 GUI 릴리스에는 .NET 런타임이 포함되어 있습니다. GUI는 CLI와 같은 엔진으로
-`values`와 `styles` 두 작업을 제공합니다. 시트 추출은 아직 CLI에서만 됩니다.
+`values`와 `styles` 두 작업을 제공합니다. 시트 추출과 프로필은 아직 CLI에서만
+됩니다.
 
 1. **작업**에서 **수식을 값으로 바꾸기**(`xlclean values`) 또는 **스타일
    정리**(`xlclean styles`)를 고릅니다.
@@ -358,6 +460,8 @@ xlclean values --output .\converted .\Book.xlsx
 xlclean styles --output .\cleaned .\Bloated.xlsx
 xlclean extract --output .\shared --sheet 요약 --sheet "KPI 표" .\Model.xlsx
 xlclean extract --output .\shared --range "데이터!A1:F200" .\Model.xlsx
+xlclean profiles .\Model.xlsx
+xlclean run --output .\out --profile client .\Model.xlsx
 ```
 
 `values`는 여러 파일, 시작 행, 제외 패턴을 함께 지정할 수 있습니다.
@@ -372,7 +476,8 @@ xlclean values `
 ```
 
 두 작업을 모두 하려면 `values`의 출력에 `styles`를 실행합니다. `extract`의
-출력에도 같은 방법으로 쓰이지 않는 스타일을 정리할 수 있습니다.
+출력에도 같은 방법으로 쓰이지 않는 스타일을 정리할 수 있습니다. 같은 파일에
+되풀이해서 쓸 조합이면 [프로필](#프로필)로 적어 두는 편이 낫습니다.
 
 `extract`의 `--sheet`와 `--range`는 남길 시트마다 한 번씩 씁니다. 시트 이름에
 쉼표나 공백이 들어갈 수 있어 한 값에 여러 이름을 적지 않습니다. `--range`의 값은
@@ -385,12 +490,13 @@ xlclean values `
 
 | 옵션 | 명령 | 설명 |
 | --- | --- | --- |
-| `-o`, `--output <directory>` | `values`, `styles`, `extract` | 필수 출력 폴더. 한 번만 지정합니다. |
+| `-o`, `--output <directory>` | `values`, `styles`, `extract`, `run` | 필수 출력 폴더. 한 번만 지정합니다. |
 | `-r`, `--start-row <number>` | `values` | 변환을 시작할 행. 기본값 `1`, 범위 `1`~`1048576`. |
 | `-x`, `--exclude <pattern>` | `values` | 수식을 유지할 시트 이름 조각. 여러 번 지정할 수 있습니다. |
 | `-s`, `--sheet <name>` | `extract` | 남길 워크시트 이름. `--sheet`나 `--range`가 하나 이상 있어야 합니다. 여러 번 지정할 수 있으며, 대소문자를 구분하지 않고 이름 전체가 일치해야 합니다. `-`로 시작하는 이름은 `--sheet=<name>`으로 씁니다. |
 | `--range <sheet>!<area>` | `extract` | 시트를 남기되 영역의 셀만 남깁니다. 영역은 `A1`, `A1:F200`, `A:C`, `1:10` 형식이고 `$`는 쓰지 않습니다. 시트마다 한 번, 여러 시트에 지정할 수 있습니다. 짧은 형식은 없습니다. |
 | `--keep-vba` | `extract` | VBA 프로젝트를 지우지 않고 원본 그대로 남깁니다. 값을 받지 않습니다. |
+| `--profile <name>` | `run` | 필수. 실행할 프로필 이름. 대소문자를 구분하지 않으며, 출력 파일 이름에는 적은 그대로 들어갑니다. |
 | `--check` | `upgrade` | 새 버전 확인만 하고 아무것도 바꾸지 않습니다. |
 | `-h`, `--help` | 모두 | 도움말. 명령 이름 뒤에 쓰면 그 명령의 도움말입니다. |
 | `--version` | 모두 | `xlclean <version>`을 출력합니다. |
@@ -441,9 +547,10 @@ xlclean values `
 실제 출력은 한 줄입니다. 위 예시는 읽기 쉽게 줄을 나눈 것입니다.
 
 - `ok`: 모든 파일이 성공해 종료 코드가 `0`일 때만 `true`입니다.
-- `command`: 실행한 명령(`values`, `styles`, `extract`, `upgrade`). 올바른
-  명령이 없으면 `null`.
+- `command`: 실행한 명령(`values`, `styles`, `extract`, `run`, `profiles`,
+  `upgrade`). 올바른 명령이 없으면 `null`.
 - `files`: 요청 순서의 파일별 결과. `status`는 `converted` 또는 `failed`입니다.
+  파일을 만들지 않는 `profiles`는 `converted` 대신 `valid`를 씁니다.
   출력 파일 이름은 충돌을 피해 정해지므로 항상 `output`에서 읽으세요.
 - `changes`: 명령이 바꾼 내용. 실패한 파일은 `null`입니다.
   - `values`: `removedFormulas`, `removedTableFormulaDefinitions`,
@@ -456,12 +563,21 @@ xlclean values `
     `{ "sheet", "range" }` 배열, 통합 문서 순서이며 범위는 `A1:F200` 형식이라
     `A:C`는 `A1:C1048576`이 됨), `removedCells`(남긴 시트에서 지운 셀 수).
     범위를 지정하지 않으면 `[]`와 `0`입니다.
+  - `run`: `profile`(명령에 적은 이름), `extract`, `values`, `styles`. 각 단계는
+    그 명령의 `changes`와 같은 객체이고, 프로필에 없는 단계는 `null`입니다.
+- `profiles`: `profiles` 명령에만 있습니다. 프로필마다 `name`,
+  `extract`(`sheets`, `ranges`, `keepVba`), `values`(`startRow`, `exclude`),
+  `styles`(빈 객체)를 담은 배열이고, 없는 단계는 `null`입니다. `sheets`와
+  `ranges`가 모두 비었으면 `_xlclean`을 뺀 모든 시트를 남긴다는 뜻입니다.
+  실패한 파일은 배열 대신 `null`이며, 이 명령의 `output`과 `changes`는 항상
+  `null`입니다.
 - `failure.kind`: `invalid-input`, `missing-cached-value`,
   `formula-range-crosses-boundary`, `invalid-workbook`, `file-access`,
   `unsupported-workbook-content`, `unexpected` 중 하나입니다. `message`는
   진단용 문장이며 식별자가 아닙니다.
 - `warnings`: 수동 계산 모드, 매크로가 있는 파일의 스타일 제거, 서식 한도
-  초과, 시트 추출의 `INDIRECT`·하이퍼링크·VBA 프로젝트 같은 경고 문장입니다.
+  초과, 시트 추출의 `INDIRECT`·하이퍼링크·VBA 프로젝트, 출력에 남은 `_xlclean`
+  시트 같은 경고 문장입니다. `run`은 실행한 모든 단계의 경고를 모읍니다.
 - `summary`: 전체, 성공, 실패 수와 취소 여부입니다.
 - `error`: 명령 자체가 실패했을 때만 값이 있습니다. `kind`는 `usage` 또는
   `unexpected`이며, 이때 `files`는 비어 있습니다.
@@ -618,6 +734,7 @@ plans/style-cleanup.md            xlclean 이름 변경과 스타일 정리 설�
 plans/self-upgrade.md             자체 업그레이드 설계
 plans/extract.md                  시트 추출 설계
 plans/extract-range.md            시트 추출의 셀 범위(--range) 설계
+plans/profiles.md                 통합 문서에 담는 프로필(_xlclean 시트) 설계
 ```
 
 `Core`, `Cli`, `Update`는 `net10.0`입니다. `Core`와 `Cli`는 Windows API에
