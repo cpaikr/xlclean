@@ -144,6 +144,42 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("C1:F12", "(5, 5)", DisplayName = "only the last cell left")]
+    [DataRow("C1:E12", "", DisplayName = "no cell left")]
+    public async Task AKeptRowThatLostCellsHasTheSpansOfTheCellsLeft(string area, string spans)
+    {
+        // Row 1 of Data keeps only A1 and F1, with the span A:F. Cut to the range, that span would
+        // start or end where no cell is; BrtColSpan must start and end at a cell.
+        string input = Copy(Range + ".xlsb", testDirectory);
+        Edit(input, SheetUri(input, "Data"), records =>
+        {
+            List<Biff12Record> edited = [];
+            uint row = uint.MaxValue;
+            foreach (Biff12Record record in records)
+            {
+                row = record.Type == XlsbExtractRecords.RowHeader ? record.ReadUInt32(0) : row;
+                if (row == 0 && record.Type == XlsbExtractRecords.RowHeader)
+                {
+                    edited.Add(XlsbKeptRange.WithSpans(record, [(0, 5)]));
+                }
+                else if (!(row == 0 && XlsbExtractRecords.IsCell(record.Type) && record.ReadUInt32(0) is not (0 or 5)))
+                {
+                    edited.Add(record);
+                }
+            }
+
+            return edited;
+        });
+
+        SheetExtractionFileResult result = await Extract(input, ["Data", "Other"], ("Data", area));
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Biff12Record first = Records(result.OutputPath!, SheetUri(result.OutputPath!, "Data")).First(record => record.Type == XlsbExtractRecords.RowHeader);
+        Assert.AreEqual(0u, first.ReadUInt32(0));
+        Assert.AreEqual(spans, string.Join(',', XlsbKeptRange.Spans(first)));
+    }
+
+    [TestMethod]
     [DataRow("Merge", XlsbExtractRecords.MergeCell, 1, DisplayName = "merged cell")]
     [DataRow("Link", XlsbExtractRecords.HLink, 2, DisplayName = "hyperlink")]
     [DataRow("Cf", XlsbExtractRecords.BeginConditionalFormatting, 1, DisplayName = "conditional format")]

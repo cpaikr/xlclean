@@ -237,34 +237,41 @@ internal static class XlsbKeptRange
     }
 
     /// <summary>
-    /// A kept row header with its column-span hints (rgBrtColspan) cut to the range's columns;
-    /// a span left empty goes. BrtRowHdr (2.4.726): rw 4, ixfe 4, miyRw 2, flags 3, ccolspan 4,
-    /// then ccolspan pairs of colMic and colLast (4 each), zero-based.
+    /// A row header with its column spans (rgBrtColspan) replaced. BrtRowHdr (2.4.726): rw 4,
+    /// ixfe 4, miyRw 2, flags 3, ccolspan 4, then ccolspan pairs of colMic and colLast (4 each),
+    /// zero-based.
     /// </summary>
-    /// <returns>The same record when every span already lies within the range's columns.</returns>
-    public static Biff12Record ClampSpans(Biff12Record rowHeader, CellArea range)
+    /// <returns>The same record when the spans do not change.</returns>
+    public static Biff12Record WithSpans(Biff12Record rowHeader, IReadOnlyList<(uint First, uint Last)> spans)
     {
-        ArgumentNullException.ThrowIfNull(range);
-        List<(uint First, uint Last)> spans = Spans(rowHeader);
-        List<(uint First, uint Last)> clamped = [.. spans
-            .Select(span => (First: Math.Max(span.First, (uint)range.FirstColumn - 1), Last: Math.Min(span.Last, (uint)range.LastColumn - 1)))
-            .Where(span => span.First <= span.Last)];
-        if (clamped.SequenceEqual(spans))
+        ArgumentNullException.ThrowIfNull(spans);
+        if (Spans(rowHeader).SequenceEqual(spans))
         {
             return rowHeader;
         }
 
-        byte[] data = new byte[SpansOffset + 4 + (8 * clamped.Count)];
+        byte[] data = new byte[SpansOffset + 4 + (8 * spans.Count)];
         rowHeader.Data.AsSpan(0, SpansOffset).CopyTo(data);
-        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset), (uint)clamped.Count);
-        for (int index = 0; index < clamped.Count; index++)
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset), (uint)spans.Count);
+        for (int index = 0; index < spans.Count; index++)
         {
-            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset + 4 + (8 * index)), clamped[index].First);
-            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset + 8 + (8 * index)), clamped[index].Last);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset + 4 + (8 * index)), spans[index].First);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(SpansOffset + 8 + (8 * index)), spans[index].Last);
         }
 
         return new Biff12Record(rowHeader.Type, data);
     }
+
+    /// <summary>
+    /// The column spans a row with cells in these zero-based columns must have: BrtColSpan
+    /// (2.5.9) gives, for each block of 1024 columns that holds a cell, the columns of its first
+    /// and last cell, and no span for a block without one.
+    /// </summary>
+    public static List<(uint First, uint Last)> SpansOf(IEnumerable<uint> columns) =>
+        [.. columns
+            .GroupBy(column => column / 1024)
+            .OrderBy(block => block.Key)
+            .Select(block => (block.Min(), block.Max()))];
 
     /// <summary>The column-span hints of a row header, zero-based.</summary>
     /// <exception cref="InvalidDataException">The record does not match its count.</exception>
@@ -702,8 +709,8 @@ internal static class XlsbKeptRange
 
 /// <summary>
 /// Streams a limited sheet's records with its kept range applied: cell-table records outside the
-/// range are dropped, kept row headers lose the column spans outside it, and the records around
-/// the cell table go through <see cref="XlsbKeptRange.Apply"/>.
+/// range are dropped, a kept row that lost cells gets column spans rebuilt from the cells left,
+/// and the records around the cell table go through <see cref="XlsbKeptRange.Apply"/>.
 /// </summary>
 /// <param name="range">The sheet's kept range.</param>
 /// <param name="keptExtent">The extent of the cells that remain; null when none does.</param>
@@ -722,6 +729,13 @@ internal sealed class XlsbLimitedSheet(CellArea range, CellArea? keptExtent, str
         List<Biff12Record> around = [];
         bool inCells = false;
         bool seenCells = false;
+
+        // A kept row is held until its cells are read: a span must start and end at a cell, so a
+        // row that lost a cell gets its spans rebuilt from the cells left. A row that lost none
+        // keeps its header as it is.
+        List<Biff12Record> row = [];
+        List<uint> rowColumns = [];
+        bool rowLostCell = false;
         foreach ((Biff12Record record, bool outside) in XlsbKeptRange.PlaceCells(records, range, sheetName))
         {
             if (!seenCells && record.Type == XlsbExtractRecords.BeginSheetData)
@@ -744,20 +758,58 @@ internal sealed class XlsbLimitedSheet(CellArea range, CellArea? keptExtent, str
             }
 
             inCells = record.Type != XlsbExtractRecords.EndSheetData;
+            if (record.Type is XlsbExtractRecords.RowHeader or XlsbExtractRecords.EndSheetData)
+            {
+                foreach (Biff12Record kept in FinishRow())
+                {
+                    yield return kept;
+                }
+            }
+
             if (outside)
             {
                 Changed = true;
+                rowLostCell |= row.Count > 0 && XlsbExtractRecords.IsCell(record.Type);
                 continue;
             }
 
-            Biff12Record write = record.Type == XlsbExtractRecords.RowHeader ? XlsbKeptRange.ClampSpans(record, range) : record;
-            Changed |= !ReferenceEquals(write.Data, record.Data);
-            yield return write;
+            if (record.Type == XlsbExtractRecords.RowHeader || row.Count > 0)
+            {
+                row.Add(record);
+                if (XlsbExtractRecords.IsCell(record.Type))
+                {
+                    rowColumns.Add(record.ReadUInt32(0));
+                }
+
+                continue;
+            }
+
+            yield return record;
         }
 
         foreach (Biff12Record kept in Apply(around))
         {
             yield return kept;
+        }
+
+        IEnumerable<Biff12Record> FinishRow()
+        {
+            if (row.Count == 0)
+            {
+                return [];
+            }
+
+            Biff12Record[] held = [.. row];
+            if (rowLostCell)
+            {
+                held[0] = XlsbKeptRange.WithSpans(held[0], XlsbKeptRange.SpansOf(rowColumns));
+                Changed |= !ReferenceEquals(held[0].Data, row[0].Data);
+            }
+
+            row.Clear();
+            rowColumns.Clear();
+            rowLostCell = false;
+            return held;
         }
     }
 

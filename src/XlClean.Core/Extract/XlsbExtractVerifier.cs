@@ -37,7 +37,8 @@ using System.IO.Packaging;
 /// A limited sheet (plans/extract-range.md) is compared with the source's cells placed by
 /// <see cref="XlsbKeptRange.PlaceCells"/>: the source records of cells and rows outside the range
 /// are passed over and counted, every other cell-table record is compared as above, and a kept row
-/// header may only lose the column spans outside the range. The output holds no cell outside the
+/// header is unchanged unless its row lost cells, when its column spans are those of the output
+/// cells of the row. The output holds no cell outside the
 /// range, and its dimension is the extent of the cells left. Around the cells, each merged cell,
 /// hyperlink, validation, and conditional format of the output is a source one unchanged and fully
 /// inside, each one missing lay wholly outside, list counts match what is left, and every other
@@ -449,10 +450,21 @@ internal static class XlsbExtractVerifier
         uint sourceRow = 0;
         uint outputRow = 0;
         CellArea? outputExtent = null;
+
+        // A kept row of a limited sheet: its source and output headers, whether the source row
+        // lost a cell, and the columns of the output cells read so far.
+        (Biff12Record Source, Biff12Record Output)? keptRow = null;
+        bool rowLostCell = false;
+        List<uint> rowColumns = [];
         foreach ((Biff12Record expected, bool outside) in sourceRecords)
         {
             (uint Row, uint Column)? formulaCell = previousCell;
             previousCell = null;
+            if (range is not null && expected.Type is XlsbExtractRecords.RowHeader or XlsbExtractRecords.EndSheetData)
+            {
+                FinishRow();
+            }
+
             if (expected.Type == XlsbExtractRecords.RowHeader)
             {
                 sourceRow = expected.ReadUInt32(0);
@@ -467,6 +479,7 @@ internal static class XlsbExtractVerifier
             // A deleted array formula whose range reaches inside counts as frozen.
             if (outside)
             {
+                rowLostCell |= XlsbExtractRecords.IsCell(expected.Type);
                 findings.RemovedCells += XlsbExtractRecords.IsCell(expected.Type) ? 1 : 0;
                 findings.FrozeArrayAnchor |= expected.Type == XlsbExtractRecords.ArrayFormula &&
                     range!.Intersects(XlsbExtractRecords.Rectangle(expected, 0));
@@ -588,7 +601,8 @@ internal static class XlsbExtractVerifier
                         break;
 
                     case XlsbSheetRecordRole.FormulaFree when range is not null && expected.Type == XlsbExtractRecords.RowHeader:
-                        CompareRowHeader(where, expected, actual, range);
+                        // Its spans are checked against its cells once they are read.
+                        keptRow = (expected, actual);
                         break;
 
                     default:
@@ -671,10 +685,36 @@ internal static class XlsbExtractVerifier
                 }
 
                 outputExtent = outputExtent?.Union(cell) ?? cell;
+                rowColumns.Add(record.ReadUInt32(0));
             }
 
             hasOutput = outputRecords.MoveNext();
             actual = hasOutput ? outputRecords.Current : default;
+        }
+
+        // A kept row keeps its header but for its column spans. A row that lost a cell has the
+        // spans of the output cells, each starting and ending at a cell (BrtColSpan, 2.5.9);
+        // one that lost none is unchanged.
+        void FinishRow()
+        {
+            if (keptRow is { } kept)
+            {
+                const int SpansOffset = 13;
+                bool same = kept.Output.Data.Length >= SpansOffset && kept.Source.Data.Length >= SpansOffset &&
+                    kept.Source.Data.AsSpan(0, SpansOffset).SequenceEqual(kept.Output.Data.AsSpan(0, SpansOffset)) &&
+                    (rowLostCell
+                        ? XlsbKeptRange.Spans(kept.Output).SequenceEqual(XlsbKeptRange.SpansOf(rowColumns))
+                        : kept.Source.Data.AsSpan().SequenceEqual(kept.Output.Data));
+                if (!same)
+                {
+                    throw new ExtractVerificationException(
+                        $"In {where}, a kept row header changed, or its column spans are not those of the cells left in row {kept.Source.ReadUInt32(0) + 1}.");
+                }
+            }
+
+            keptRow = null;
+            rowLostCell = false;
+            rowColumns.Clear();
         }
     }
 
@@ -734,22 +774,6 @@ internal static class XlsbExtractVerifier
             isCell: false,
             areas is null ? null : new XlsbFormulaOrigin(areas[0].FirstRow, areas[0].FirstColumn, Offsets: true),
             areas is null ? ReferenceShift.None : ReferenceShift.OverList(areas));
-    }
-
-    // A kept row of a limited sheet keeps its fields; its column spans are the source's cut to
-    // the range's columns, and a span left empty goes.
-    private static void CompareRowHeader(string where, Biff12Record expected, Biff12Record actual, CellArea range)
-    {
-        const int SpansOffset = 13;
-        IEnumerable<(uint First, uint Last)> clamped = XlsbKeptRange.Spans(expected)
-            .Select(span => (First: Math.Max(span.First, (uint)range.FirstColumn - 1), Last: Math.Min(span.Last, (uint)range.LastColumn - 1)))
-            .Where(span => span.First <= span.Last);
-        if (actual.Data.Length < SpansOffset || expected.Data.Length < SpansOffset ||
-            !expected.Data.AsSpan(0, SpansOffset).SequenceEqual(actual.Data.AsSpan(0, SpansOffset)) ||
-            !XlsbKeptRange.Spans(actual).SequenceEqual(clamped))
-        {
-            throw new ExtractVerificationException($"In {where}, a kept row header changed more than its column spans outside the kept range.");
-        }
     }
 
     // The records around a limited sheet's cells: every source unit not wholly outside the range
