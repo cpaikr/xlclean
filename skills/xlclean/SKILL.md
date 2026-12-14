@@ -104,6 +104,9 @@ or a failure to start.
   to every profile. The tool never writes the sheet. To help someone write
   one, give them the rows from `xlclean run --help` to type in Excel, then
   check the file with `profiles`. Releases up to 4.4.0 have neither command.
+  Check `run --help` for `--keep-metadata`. When available, profile runs
+  remove document metadata by default. Use the flag only when asked to
+  preserve it. Check `changes.removedMetadata` for the categories removed.
 - **The other commands ignore the rules.** `values`, `styles`, and `extract` do
   not read `_xlclean`, and warn when their output still contains it. Pass that
   warning on, since the sheet tells a reader what was removed for whom.

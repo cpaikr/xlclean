@@ -102,6 +102,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
 - [x] Release 4.4.0 with `extract --range` and the named pivot-source fix
   (2026-12-14).
+- [x] Strip document metadata after profile steps by default and report removed
+  categories in `changes.removedMetadata`. Use `run --keep-metadata` to skip it.
 - [x] Design profiles: cleaning rules in a workbook's own `_xlclean` sheet
   ([plans/profiles.md](plans/profiles.md), 2026-12-14).
 - [x] Read and validate the `_xlclean` sheet in both formats, and

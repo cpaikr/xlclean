@@ -8,6 +8,7 @@ using XlClean.Core.Profiles;
 internal static class CommandLineParser
 {
     private const string KeepVbaOption = "--keep-vba";
+    private const string KeepMetadataOption = "--keep-metadata";
 
     // The commands each option applies to. Short forms are listed beside their long form because a
     // message quotes the option as typed.
@@ -23,6 +24,7 @@ internal static class CommandLineParser
         ["--sheet"] = [CliCommand.Extract],
         ["--range"] = [CliCommand.Extract],
         [KeepVbaOption] = [CliCommand.Extract],
+        [KeepMetadataOption] = [CliCommand.Run],
         ["--profile"] = [CliCommand.Run],
     };
 
@@ -203,6 +205,7 @@ internal static class CommandLineParser
             values.SheetNames.AsReadOnly(),
             values.KeptRanges.AsReadOnly(),
             values.KeepVbaProject,
+            values.KeepMetadata,
             values.ProfileName));
     }
 
@@ -228,7 +231,11 @@ internal static class CommandLineParser
                 : $"'xlclean {NameOf(command)}' takes no '{option}' option.";
         }
 
-        // The only flag: no value, once.
+        if (option == KeepMetadataOption)
+        {
+            return inlineValue is null ? values.SetKeepMetadata() : $"Option '{option}' does not take a value.";
+        }
+
         if (option == KeepVbaOption)
         {
             return inlineValue is null ? values.SetKeepVbaProject() : $"Option '{option}' does not take a value.";
@@ -289,6 +296,8 @@ internal static class CommandLineParser
 
         public bool KeepVbaProject { get; private set; }
 
+        public bool KeepMetadata { get; private set; }
+
         public List<string> ExcludedPatterns { get; } = [];
 
         public List<string> SheetNames { get; } = [];
@@ -335,6 +344,17 @@ internal static class CommandLineParser
             }
 
             StartRow = startRow;
+            return null;
+        }
+
+        public string? SetKeepMetadata()
+        {
+            if (KeepMetadata)
+            {
+                return Repeated(KeepMetadataOption);
+            }
+
+            KeepMetadata = true;
             return null;
         }
 
@@ -392,6 +412,7 @@ internal static class CommandLineParser
 /// <param name="SheetNames">The worksheets extract keeps, from --sheet and --range in command-line order; empty for other commands.</param>
 /// <param name="KeptRanges">The area extract keeps of each sheet named by --range; empty for other commands.</param>
 /// <param name="KeepVbaProject">Whether extract keeps the VBA project; false for other commands.</param>
+/// <param name="KeepMetadata">Whether run skips metadata cleanup.</param>
 /// <param name="ProfileName">The profile run uses; null for other commands.</param>
 internal sealed record CommandLineOptions(
     IReadOnlyList<string> InputPaths,
@@ -401,6 +422,7 @@ internal sealed record CommandLineOptions(
     IReadOnlyList<string> SheetNames,
     IReadOnlyDictionary<string, CellArea> KeptRanges,
     bool KeepVbaProject,
+    bool KeepMetadata,
     string? ProfileName);
 
 internal enum CliCommand
