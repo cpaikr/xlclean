@@ -168,6 +168,60 @@ public sealed class ProcessContractTests
     }
 
     [TestMethod]
+    public async Task ExtractKeepsNamedSheetsAndFreezesWhatTheyReadFromTheRest()
+    {
+        string input = Path.Combine(workingDirectory, "Book.xlsx");
+        string outputDirectory = Path.Combine(workingDirectory, "out");
+        CreateTwoSheetWorkbook(input);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        ProcessResult result = await Run("extract", "--output", outputDirectory, "-s", "data", input);
+
+        Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
+        Assert.IsEmpty(result.StandardError);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement root = document.RootElement;
+        Assert.AreEqual("extract", root.GetProperty("command").GetString());
+        JsonElement file = root.GetProperty("files")[0];
+        JsonElement changes = file.GetProperty("changes");
+        Assert.AreEqual("Data", changes.GetProperty("keptSheets")[0].GetString());
+        Assert.AreEqual("Source", changes.GetProperty("removedSheets")[0].GetString());
+        Assert.AreEqual(1, changes.GetProperty("frozenFormulas").GetInt32());
+        Assert.AreEqual(0, changes.GetProperty("removedDefinedNames").GetInt32());
+        Assert.AreEqual(0, changes.GetProperty("removedExternalLinks").GetInt32());
+        string output = file.GetProperty("output").GetString()!;
+        Assert.AreEqual("Book_시트추출.xlsx", Path.GetFileName(output));
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+        Assert.IsNull(ReadFormula(output));
+        Assert.AreEqual("42", ReadValue(output));
+    }
+
+    [TestMethod]
+    public async Task ExtractKeepsSheetsOfABinaryWorkbook()
+    {
+        string input = Path.Combine(workingDirectory, "External.xlsb");
+        string outputDirectory = Path.Combine(workingDirectory, "out");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ExtractExternal.xlsb"), input);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        ProcessResult result = await Run("extract", "--output", outputDirectory, "-s", "keep", input);
+
+        Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
+        Assert.IsEmpty(result.StandardError);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement file = document.RootElement.GetProperty("files")[0];
+        Assert.AreEqual("converted", file.GetProperty("status").GetString());
+        JsonElement changes = file.GetProperty("changes");
+        Assert.AreEqual("Keep", changes.GetProperty("keptSheets")[0].GetString());
+        Assert.AreEqual("Gone", changes.GetProperty("removedSheets")[0].GetString());
+        Assert.AreEqual(2, changes.GetProperty("frozenFormulas").GetInt32());
+        Assert.AreEqual(1, changes.GetProperty("removedDefinedNames").GetInt32());
+        Assert.AreEqual(1, changes.GetProperty("removedExternalLinks").GetInt32());
+        Assert.AreEqual("External_시트추출.xlsb", Path.GetFileName(file.GetProperty("output").GetString()));
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+    }
+
+    [TestMethod]
     public async Task UsageErrorsExitTwoWithAStructuredError()
     {
         ProcessResult result = await Run("--no-such-option");
@@ -324,6 +378,30 @@ public sealed class ProcessContractTests
             SheetId = 1U,
             Name = "Data",
         }));
+    }
+
+    // Source holds 42; Data's only cell reads it with a formula, so extracting Data freezes it.
+    private static void CreateTwoSheetWorkbook(string path)
+    {
+        using SpreadsheetDocument document = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook);
+        WorkbookPart workbookPart = document.AddWorkbookPart();
+        Sheets sheets = new();
+        workbookPart.Workbook = new Workbook(sheets);
+        foreach ((string name, Cell cell) in new[]
+        {
+            ("Source", new Cell { CellReference = "A1", CellValue = new CellValue("42") }),
+            ("Data", new Cell { CellReference = "A1", CellFormula = new CellFormula("Source!A1"), CellValue = new CellValue("42") }),
+        })
+        {
+            WorksheetPart worksheetPart = workbookPart.AddNewPart<WorksheetPart>();
+            worksheetPart.Worksheet = new Worksheet(new SheetData(new Row(cell) { RowIndex = 1U }));
+            sheets.Append(new Sheet
+            {
+                Id = workbookPart.GetIdOfPart(worksheetPart),
+                SheetId = (uint)sheets.ChildElements.Count + 1,
+                Name = name,
+            });
+        }
     }
 
     private static string? ReadFormula(string path) => ReadFirstCell(path).CellFormula?.Text;

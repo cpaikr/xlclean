@@ -2,7 +2,6 @@ namespace XlClean.Core.Styles;
 
 using System.Globalization;
 using System.IO.Packaging;
-using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -23,27 +22,7 @@ using System.Xml.Linq;
 /// </remarks>
 internal static class OpenXmlStyleRewriter
 {
-    private const int BufferSize = 1024 * 1024;
-
     private static readonly XNamespace Main = OpenXmlStyleReader.MainNamespace;
-
-    private static readonly XmlReaderSettings ReaderSettings = new()
-    {
-        DtdProcessing = DtdProcessing.Prohibit,
-        XmlResolver = null,
-    };
-
-    // Entitize writes tab, line feed, and carriage return inside attributes, and carriage return
-    // inside text, as character references. Written raw, a reader would normalize them to spaces
-    // and line feeds, so multi-line validation prompts or header text would change.
-    private static readonly XmlWriterSettings WriterSettings = new()
-    {
-        Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-        OmitXmlDeclaration = true,
-        ConformanceLevel = ConformanceLevel.Auto,
-        NewLineHandling = NewLineHandling.Entitize,
-        CheckCharacters = false,
-    };
 
     public static void Apply(string workbookPath, StylePlan plan, CancellationToken cancellationToken)
     {
@@ -74,13 +53,7 @@ internal static class OpenXmlStyleRewriter
 
     private static void RewriteStyleSheet(PackagePart stylesPart, StylePlan plan)
     {
-        XDocument document;
-        using (Stream stream = stylesPart.GetStream(FileMode.Open, FileAccess.Read))
-        using (XmlReader reader = XmlReader.Create(stream, ReaderSettings))
-        {
-            document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
-        }
-
+        XDocument document = OpenXmlPartXml.Load(stylesPart);
         XElement root = document.Root ?? throw new InvalidDataException("The styles part has no root element.");
 
         XElement[] cellFormats = Items(root, "cellXfs", "xf");
@@ -97,7 +70,7 @@ internal static class OpenXmlStyleRewriter
         {
             if (!representative[index])
             {
-                RemoveWithLeadingWhitespace(cellFormats[index]);
+                OpenXmlPartXml.RemoveWithLeadingWhitespace(cellFormats[index]);
             }
             else if (cellFormats[index].Attribute("xfId") is { } parent)
             {
@@ -109,7 +82,7 @@ internal static class OpenXmlStyleRewriter
         {
             if (plan.CellStyleFormatMap[index] is null)
             {
-                RemoveWithLeadingWhitespace(styleFormats[index]);
+                OpenXmlPartXml.RemoveWithLeadingWhitespace(styleFormats[index]);
             }
         }
 
@@ -119,7 +92,7 @@ internal static class OpenXmlStyleRewriter
             XElement style = namedStyles[index];
             if (!keptStyles.Contains(index))
             {
-                RemoveWithLeadingWhitespace(style);
+                OpenXmlPartXml.RemoveWithLeadingWhitespace(style);
             }
             else if (style.Attribute("xfId") is { } parent)
             {
@@ -131,61 +104,19 @@ internal static class OpenXmlStyleRewriter
         UpdateCount(root, "cellStyleXfs", "xf");
         UpdateCount(root, "cellStyles", "cellStyle");
 
-        using Stream output = stylesPart.GetStream(FileMode.Create, FileAccess.Write);
-        if (document.Declaration is { } declaration)
-        {
-            // A loaded document drops the whitespace after its declaration; Excel writes a line break.
-            WriteDeclaration(output, declaration.Version, declaration.Standalone, lineBreak: "\r\n");
-        }
-
-        using XmlWriter writer = XmlWriter.Create(output, WriterSettings);
-        root.WriteTo(writer);
+        OpenXmlPartXml.Save(stylesPart, document);
     }
 
     private static void RewriteWorksheet(
         PackagePart worksheet,
         IReadOnlyList<int?> cellFormatMap,
         string workbookPath,
-        CancellationToken cancellationToken)
-    {
-        string stagingPath = Path.Combine(
-            Path.GetDirectoryName(workbookPath)!,
-            $".xlclean-{Guid.NewGuid():N}.worksheet.tmp");
-        try
-        {
-            using (Stream source = worksheet.GetStream(FileMode.Open, FileAccess.Read))
-            using (FileStream staging = new(stagingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize))
-            using (XmlReader reader = XmlReader.Create(source, ReaderSettings))
-            {
-                bool hasNode = reader.Read();
-                if (hasNode && reader.NodeType == XmlNodeType.XmlDeclaration)
-                {
-                    // The whitespace after the declaration is a node the copy writes back itself.
-                    WriteDeclaration(
-                        staging,
-                        reader.GetAttribute("version"),
-                        reader.GetAttribute("standalone"),
-                        lineBreak: string.Empty);
-                    hasNode = reader.Read();
-                }
-
-                using XmlWriter writer = XmlWriter.Create(staging, WriterSettings);
-                if (hasNode)
-                {
-                    CopyWithRenumbering(reader, writer, cellFormatMap, cancellationToken);
-                }
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            using FileStream transformed = new(stagingPath, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize);
-            using Stream destination = worksheet.GetStream(FileMode.Create, FileAccess.Write);
-            transformed.CopyTo(destination, BufferSize);
-        }
-        finally
-        {
-            WorkbookBatchPipeline.TryDeleteStagingFile(stagingPath);
-        }
-    }
+        CancellationToken cancellationToken) =>
+        OpenXmlPartXml.Rewrite(
+            worksheet,
+            workbookPath,
+            (reader, writer) => CopyWithRenumbering(reader, writer, cellFormatMap, cancellationToken),
+            cancellationToken);
 
     /// <summary>Copies from the reader's current node to the end of the document.</summary>
     private static void CopyWithRenumbering(
@@ -289,30 +220,5 @@ internal static class OpenXmlStyleRewriter
         {
             count.Value = element.Elements(Main + item).Count().ToString(CultureInfo.InvariantCulture);
         }
-    }
-
-    // Keeps pretty-printed style sheets tidy: an entry's indentation goes with it.
-    private static void RemoveWithLeadingWhitespace(XElement element)
-    {
-        if (element.PreviousNode is XText text && string.IsNullOrWhiteSpace(text.Value))
-        {
-            text.Remove();
-        }
-
-        element.Remove();
-    }
-
-    // XmlWriter only writes its own declaration form, so Excel's is written as bytes ahead of it.
-    // The writer always emits UTF-8, so the declaration says so whatever the source declared.
-    private static void WriteDeclaration(Stream output, string? version, string? standalone, string lineBreak)
-    {
-        StringBuilder text = new($"<?xml version=\"{version ?? "1.0"}\" encoding=\"UTF-8\"");
-        if (standalone is not null)
-        {
-            text.Append(CultureInfo.InvariantCulture, $" standalone=\"{standalone}\"");
-        }
-
-        text.Append("?>").Append(lineBreak);
-        output.Write(Encoding.UTF8.GetBytes(text.ToString()));
     }
 }

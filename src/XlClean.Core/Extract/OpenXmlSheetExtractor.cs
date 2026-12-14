@@ -1,0 +1,741 @@
+namespace XlClean.Core.Extract;
+
+using System.Globalization;
+using System.IO.Packaging;
+using System.Xml;
+using System.Xml.Linq;
+using XlClean.Core.Styles;
+
+/// <summary>
+/// Removes every sheet but the kept ones from a staged .xlsx or .xlsm copy and freezes what the
+/// kept sheets read from the rest.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Parts are rewritten through System.IO.Packaging, as the style rewriter does, so no part the
+/// extraction does not own is loaded or re-serialized. Worksheets are streamed twice: pass 1
+/// collects tainted shared-formula groups and the shared strings in use, pass 2 writes each cell
+/// with tainted formulas removed and shared-string indices remapped. Everything else in a
+/// worksheet is written back as read.
+/// </para>
+/// <para>
+/// Locations outside the cells, table formula definitions, and every kept sheet's shared formulas
+/// are judged before the first part changes, because some decisions need the whole workbook: a
+/// data table is frozen when anything else is. A formula to freeze that has no saved value is
+/// found while its sheet is written. Either way a failed file publishes nothing, because the
+/// staged copy is deleted.
+/// </para>
+/// </remarks>
+internal static class OpenXmlSheetExtractor
+{
+    private const string ExtendedPropertiesNamespace =
+        "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
+
+    private static readonly XNamespace Main = OpenXmlExtractWorkbook.Main;
+
+    private static readonly HashSet<string> UnsupportedContentTypes = new(StringComparer.Ordinal)
+    {
+        "application/vnd.ms-excel.slicer+xml",
+        "application/vnd.ms-excel.slicerCache+xml",
+        "application/vnd.ms-excel.timeline+xml",
+        "application/vnd.ms-excel.timelineCache+xml",
+    };
+
+    // calcPr follows the last of these that is present, in schema order.
+    private static readonly string[] CalculationAnchors = ["definedNames", "externalReferences", "functionGroups", "sheets"];
+
+    public static SheetExtractionEngine.SheetExtractionReport Transform(
+        WorkbookFile file,
+        IReadOnlyList<string> sheetNames,
+        CancellationToken cancellationToken)
+    {
+        using Package package = Package.Open(file.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        HashSet<Uri> reachableBefore = OpenXmlExtractWorkbook.ReachableParts(package);
+        OpenXmlExtractWorkbook workbook = OpenXmlExtractWorkbook.Read(package);
+        RejectUnsupportedParts(package, workbook.WorkbookPart);
+
+        SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
+        HashSet<int> kept = [.. selection.Kept];
+        ExtractTaintModel model = workbook.CreateModel(selection.Removed);
+
+        (int hyperlinksToRemovedSheets, int indirectLocations) =
+            CheckLocations(package, workbook, model, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
+
+        PackagePart? sharedStrings = OpenXmlStyleReader
+            .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
+            .SingleOrDefault();
+        HashSet<int> usedStrings = [];
+        Dictionary<int, SheetPlan> plans = [];
+        long stringReferences = 0;
+        foreach (int sheet in selection.Kept)
+        {
+            plans.Add(sheet, ReadSheet(workbook.Sheets[sheet], model, usedStrings, ref stringReferences, cancellationToken));
+        }
+
+        TableRewrite[] tableRewrites = [.. workbook.Tables
+            .Where(table => kept.Contains(table.Sheet))
+            .Select(table => PlanTable(table, model))];
+        int removedTableFormulas = tableRewrites.Sum(table => table.Removed);
+
+        // A what-if data table recalculates on load from cells that may now be frozen.
+        bool freezeDataTables = removedTableFormulas > 0 || plans.Values.Any(plan => plan.FreezesAny);
+
+        Dictionary<int, int> stringMap = usedStrings.Order()
+            .Select((oldIndex, newIndex) => (oldIndex, newIndex))
+            .ToDictionary(pair => pair.oldIndex, pair => pair.newIndex);
+        if (sharedStrings is null && usedStrings.Count > 0)
+        {
+            throw new InvalidDataException("A cell uses a shared string, but the workbook has no shared-string table.");
+        }
+
+        int frozen = 0;
+        int frozenForIndirect = 0;
+        foreach (int sheet in selection.Kept)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenXmlSheet worksheet = workbook.Sheets[sheet];
+            file.ReportWorksheet(worksheet.Name);
+            (int sheetFrozen, int sheetIndirect) = RewriteSheet(
+                worksheet,
+                plans[sheet],
+                model,
+                stringMap,
+                freezeDataTables,
+                file.Path,
+                cancellationToken);
+            frozen += sheetFrozen;
+            frozenForIndirect += sheetIndirect;
+        }
+
+        foreach (TableRewrite table in tableRewrites.Where(table => table.Removed > 0))
+        {
+            OpenXmlPartXml.Save(table.Part, table.Document);
+        }
+
+        if (sharedStrings is not null)
+        {
+            CompactSharedStrings(sharedStrings, stringMap, stringReferences, file.Path, cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        List<string> warnings = [];
+        XElement root = workbook.Document.Root!;
+        if ((string?)root.Element(Main + "calcPr")?.Attribute("calcMode") == "manual")
+        {
+            warnings.Add(CachedFormulaValue.ManualCalculationWarning);
+        }
+
+        (int removedNames, int removedExternalLinks) = RewriteWorkbookPart(workbook, model, selection, usedPivotCaches);
+        if (selection.Removed.Count > 0 || frozen > 0 || removedTableFormulas > 0 || removedNames > 0 || removedExternalLinks > 0)
+        {
+            RequestFullCalculation(workbook);
+        }
+
+        OpenXmlPartXml.Save(workbook.WorkbookPart, workbook.Document);
+
+        SheetExtractionEngine.DeleteThumbnail(package);
+        DeleteUnreachableParts(package, reachableBefore);
+        DropSheetTitles(package);
+
+        if (frozenForIndirect > 0)
+        {
+            warnings.Add(SheetExtractionEngine.IndirectWarning(frozenForIndirect));
+        }
+
+        if (hyperlinksToRemovedSheets > 0)
+        {
+            warnings.Add(SheetExtractionEngine.HyperlinkWarning(hyperlinksToRemovedSheets));
+        }
+
+        if (selection.Removed.Count > 0 &&
+            workbook.WorkbookPart.GetRelationshipsByType(OpenXmlExtractWorkbook.VbaProjectRelationship).Any())
+        {
+            warnings.Add(SheetExtractionEngine.MacroWarning());
+        }
+
+        return new SheetExtractionEngine.SheetExtractionReport(
+            new SheetExtractionChanges(
+                Array.AsReadOnly([.. selection.Kept.Select(sheet => workbook.Sheets[sheet].Name)]),
+                Array.AsReadOnly([.. selection.Removed.Select(sheet => workbook.Sheets[sheet].Name)]),
+                frozen,
+                removedNames,
+                removedExternalLinks,
+                removedTableFormulas),
+            warnings.AsReadOnly(),
+            indirectLocations);
+    }
+
+    private static void RejectUnsupportedParts(Package package, PackagePart workbookPart)
+    {
+        if (package.GetParts().Any(part => UnsupportedContentTypes.Contains(part.ContentType)))
+        {
+            throw ExtractFailureException.Unsupported(
+                "The workbook has slicers or timelines, which refer to tables and pivot caches in a form this tool does not rewrite.");
+        }
+
+        if (package.GetParts().Any(part => part.Uri.OriginalString.StartsWith("/xl/model/", StringComparison.OrdinalIgnoreCase)) ||
+            workbookPart.GetRelationships().Any(relationship =>
+                relationship.RelationshipType.EndsWith("/powerPivotData", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw ExtractFailureException.DataModel();
+        }
+
+        if (workbookPart.GetRelationshipsByType(OpenXmlExtractWorkbook.RevisionHeadersRelationship).Any())
+        {
+            throw ExtractFailureException.Unsupported(
+                "The workbook has shared-workbook revision history, which refers to sheets in a form this tool does not rewrite.");
+        }
+    }
+
+    // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets and
+    // locations that call INDIRECT or another sheet-dependent function, which stay.
+    private static (int Hyperlinks, int IndirectLocations) CheckLocations(
+        Package package,
+        OpenXmlExtractWorkbook workbook,
+        ExtractTaintModel model,
+        SheetSelection selection,
+        CancellationToken cancellationToken,
+        out IReadOnlySet<Uri> usedPivotCaches)
+    {
+        FormulaLocationScan scan = OpenXmlFormulaLocations.Scan(package, workbook, model, selection.Kept, cancellationToken);
+        int hyperlinks = 0;
+        int indirect = 0;
+        foreach (FormulaLocation location in scan.Locations)
+        {
+            FormulaTaint taint = model.Classify(location.References, location.Sheet);
+            if (!taint.Tainted)
+            {
+                if (taint.CallsIndirect && location.Kind == FormulaLocationKind.Content)
+                {
+                    indirect++;
+                }
+
+                continue;
+            }
+
+            if (location.Kind == FormulaLocationKind.Hyperlink)
+            {
+                hyperlinks++;
+                continue;
+            }
+
+            throw ExtractFailureException.Unsupported(
+                $"Sheet '{workbook.Sheets[location.Sheet].Name}' has a {location.Description} that reads a removed sheet, " +
+                $"another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
+        }
+
+        usedPivotCaches = scan.UsedPivotCaches;
+        return (hyperlinks, indirect);
+    }
+
+    private static SheetPlan ReadSheet(
+        OpenXmlSheet sheet,
+        ExtractTaintModel model,
+        HashSet<int> usedStrings,
+        ref long stringReferences,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<string, FormulaTaint> masters = new(StringComparer.Ordinal);
+        HashSet<string> children = new(StringComparer.Ordinal);
+
+        using Stream stream = sheet.Part!.GetStream(FileMode.Open, FileAccess.Read);
+        using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
+        reader.MoveToContent();
+        if (reader.NamespaceURI != Main.NamespaceName || reader.LocalName != "worksheet")
+        {
+            throw ExtractFailureException.Unsupported(
+                $"Sheet '{sheet.Name}' is '{{{reader.NamespaceURI}}}{reader.LocalName}', not a transitional SpreadsheetML worksheet.");
+        }
+
+        long cells = 0;
+        bool freezesAny = false;
+        while (!reader.EOF)
+        {
+            if (!IsCell(reader))
+            {
+                reader.Read();
+                continue;
+            }
+
+            if (++cells % 4096 == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            XElement cell = (XElement)XNode.ReadFrom(reader);
+            if ((string?)cell.Attribute("t") == "s")
+            {
+                usedStrings.Add(SharedStringIndex(cell, sheet.Name));
+                stringReferences++;
+            }
+
+            if (cell.Element(Main + "f") is not { } formula)
+            {
+                continue;
+            }
+
+            switch ((string?)formula.Attribute("t"))
+            {
+                case "shared":
+                    string group = SharedGroup(formula, cell, sheet.Name);
+                    if (formula.Value.Length > 0)
+                    {
+                        masters[group] = model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position);
+                    }
+                    else
+                    {
+                        children.Add(group);
+                    }
+
+                    break;
+
+                case "dataTable":
+                    break;
+
+                // Only whether anything freezes is needed here; pass 2 judges each cell again.
+                default:
+                    freezesAny = freezesAny || model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position).Freezes;
+                    break;
+            }
+        }
+
+        Dictionary<string, FormulaTaint> frozenGroups = new(StringComparer.Ordinal);
+        foreach ((string group, FormulaTaint taint) in masters)
+        {
+            if (taint.Freezes)
+            {
+                frozenGroups.Add(group, taint);
+            }
+        }
+
+        // A cell that shares a formula nobody defines cannot be read, so it is frozen.
+        foreach (string group in children.Where(group => !masters.ContainsKey(group)))
+        {
+            frozenGroups.Add(group, new FormulaTaint(Tainted: true, CallsIndirect: false));
+        }
+
+        return new SheetPlan(frozenGroups, freezesAny || frozenGroups.Count > 0);
+    }
+
+    private static (int Frozen, int Indirect) RewriteSheet(
+        OpenXmlSheet sheet,
+        SheetPlan plan,
+        ExtractTaintModel model,
+        Dictionary<int, int> stringMap,
+        bool freezeDataTables,
+        string workbookPath,
+        CancellationToken cancellationToken)
+    {
+        int frozen = 0;
+        int indirect = 0;
+        OpenXmlPartXml.Rewrite(sheet.Part!, workbookPath, (reader, writer) =>
+        {
+            long nodes = 0;
+            bool hasNode = true;
+            while (hasNode)
+            {
+                if (++nodes % 4096 == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (!IsCell(reader))
+                {
+                    OpenXmlPartXml.CopyNode(reader, writer);
+                    hasNode = reader.Read();
+                    continue;
+                }
+
+                XElement cell = (XElement)XNode.ReadFrom(reader);
+                if (cell.Element(Main + "f") is { } formula)
+                {
+                    FormulaTaint taint = (string?)formula.Attribute("t") switch
+                    {
+                        "shared" => plan.FrozenSharedGroups.GetValueOrDefault(SharedGroup(formula, cell, sheet.Name)),
+                        "dataTable" => new FormulaTaint(Tainted: freezeDataTables, CallsIndirect: false),
+                        _ => model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position),
+                    };
+
+                    if (taint.Freezes)
+                    {
+                        if (!CachedFormulaValue.IsPresent(cell.Element(Main + "v")?.Value, (string?)cell.Attribute("t") == "str"))
+                        {
+                            throw CachedFormulaValue.Missing(sheet.Name, (string?)cell.Attribute("r") ?? "without a reference");
+                        }
+
+                        formula.Remove();
+                        frozen++;
+                        if (taint.CallsIndirect)
+                        {
+                            indirect++;
+                        }
+                    }
+                }
+
+                if ((string?)cell.Attribute("t") == "s")
+                {
+                    int index = SharedStringIndex(cell, sheet.Name);
+                    cell.Element(Main + "v")!.Value = stringMap[index].ToString(CultureInfo.InvariantCulture);
+                }
+
+                cell.WriteTo(writer);
+
+                // Reading the cell left the reader on the node after it.
+                hasNode = !reader.EOF;
+            }
+        }, cancellationToken);
+
+        return (frozen, indirect);
+    }
+
+    // Removes tainted formula definitions from the loaded table; the caller saves it.
+    private static TableRewrite PlanTable(OpenXmlTable table, ExtractTaintModel model)
+    {
+        XDocument document = OpenXmlPartXml.Load(table.Part);
+        int removed = 0;
+        foreach (XElement column in document.Root!.Descendants(Main + "tableColumn"))
+        {
+            foreach (XElement definition in column.Elements()
+                .Where(element => element.Name == Main + "calculatedColumnFormula" || element.Name == Main + "totalsRowFormula")
+                .ToArray())
+            {
+                // The totals-row function stays: Excel refuses a table whose totals cell holds a
+                // value while its column has no totals function, as values found.
+                if (model.Classify(OpenXmlFormulaScanner.Scan(definition.Value), table.Sheet).Freezes)
+                {
+                    OpenXmlPartXml.RemoveWithLeadingWhitespace(definition);
+                    removed++;
+                }
+            }
+        }
+
+        return new TableRewrite(table.Part, document, removed);
+    }
+
+    private static void CompactSharedStrings(
+        PackagePart part,
+        Dictionary<int, int> stringMap,
+        long stringReferences,
+        string workbookPath,
+        CancellationToken cancellationToken)
+    {
+        int entries = 0;
+        OpenXmlPartXml.Rewrite(part, workbookPath, (reader, writer) =>
+        {
+            bool hasNode = true;
+            while (hasNode)
+            {
+                if (reader.NodeType == XmlNodeType.Element && reader.Depth == 0)
+                {
+                    bool empty = reader.IsEmptyElement;
+                    writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+                    if (reader.MoveToFirstAttribute())
+                    {
+                        do
+                        {
+                            string value = reader.NamespaceURI.Length == 0
+                                ? reader.LocalName switch
+                                {
+                                    "count" => stringReferences.ToString(CultureInfo.InvariantCulture),
+                                    "uniqueCount" => stringMap.Count.ToString(CultureInfo.InvariantCulture),
+                                    _ => reader.Value,
+                                }
+                                : reader.Value;
+                            writer.WriteAttributeString(reader.Prefix, reader.LocalName, reader.NamespaceURI, value);
+                        }
+                        while (reader.MoveToNextAttribute());
+
+                        reader.MoveToElement();
+                    }
+
+                    if (empty)
+                    {
+                        writer.WriteEndElement();
+                    }
+
+                    hasNode = reader.Read();
+                    continue;
+                }
+
+                if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 &&
+                    reader.NamespaceURI == Main.NamespaceName && reader.LocalName == "si")
+                {
+                    if (stringMap.ContainsKey(entries++))
+                    {
+                        writer.WriteNode(reader, defattr: false);
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+
+                    // Both leave the reader on the node after the entry.
+                    hasNode = !reader.EOF;
+                    continue;
+                }
+
+                // Indentation between entries is dropped rather than left where entries went.
+                if (reader.NodeType == XmlNodeType.Whitespace && reader.Depth == 1)
+                {
+                    hasNode = reader.Read();
+                    continue;
+                }
+
+                OpenXmlPartXml.CopyNode(reader, writer);
+                hasNode = reader.Read();
+            }
+        }, cancellationToken);
+
+        if (stringMap.Count > 0 && stringMap.Keys.Max() >= entries)
+        {
+            throw new InvalidDataException(
+                $"A cell uses shared string {stringMap.Keys.Max()}, but the workbook has only {entries}.");
+        }
+    }
+
+    // Returns the deleted defined names and external links.
+    private static (int RemovedNames, int RemovedExternalLinks) RewriteWorkbookPart(
+        OpenXmlExtractWorkbook workbook,
+        ExtractTaintModel model,
+        SheetSelection selection,
+        IReadOnlySet<Uri> usedPivotCaches)
+    {
+        PackagePart workbookPart = workbook.WorkbookPart;
+        XElement root = workbook.Document.Root!;
+
+        int[] newPosition = Enumerable.Repeat(-1, workbook.Sheets.Count).ToArray();
+        for (int index = 0; index < selection.Kept.Count; index++)
+        {
+            newPosition[selection.Kept[index]] = index;
+        }
+
+        foreach (int removed in selection.Removed)
+        {
+            OpenXmlSheet sheet = workbook.Sheets[removed];
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(sheet.Element);
+            workbookPart.DeleteRelationship(sheet.RelationshipId);
+        }
+
+        int removedNames = 0;
+        for (int index = 0; index < workbook.Names.Count; index++)
+        {
+            OpenXmlDefinedName name = workbook.Names[index];
+            if (model.IsNameTainted(index))
+            {
+                OpenXmlPartXml.RemoveWithLeadingWhitespace(name.Element);
+                removedNames++;
+            }
+            else if (name.Info.LocalSheet is { } local)
+            {
+                name.Element.SetAttributeValue("localSheetId", newPosition[local].ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        if (root.Element(Main + "definedNames") is { } definedNames && !definedNames.HasElements)
+        {
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(definedNames);
+        }
+
+        // Web-publish entries name sheets and ranges of sheets that may be removed. webPublishing
+        // holds only page settings, so it stays.
+        if (root.Element(Main + "webPublishObjects") is { } webPublishObjects)
+        {
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(webPublishObjects);
+        }
+
+        int removedExternalLinks = 0;
+        if (root.Element(Main + "externalReferences") is { } externalReferences)
+        {
+            removedExternalLinks = externalReferences.Elements(Main + "externalReference").Count();
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(externalReferences);
+        }
+
+        foreach (PackageRelationship link in workbookPart
+            .GetRelationshipsByType(OpenXmlExtractWorkbook.ExternalLinkRelationship)
+            .ToArray())
+        {
+            workbookPart.DeleteRelationship(link.Id);
+        }
+
+        RemoveUnusedPivotCaches(workbookPart, root, usedPivotCaches);
+        PointViewsAtKeptSheets(workbook, selection, newPosition);
+        return (removedNames, removedExternalLinks);
+    }
+
+    private static void RemoveUnusedPivotCaches(PackagePart workbookPart, XElement root, IReadOnlySet<Uri> usedPivotCaches)
+    {
+        XName relationshipId = OpenXmlExtractWorkbook.Relationships + "id";
+        foreach (XElement cache in root.Descendants()
+            .Where(element => element.Name.LocalName == "pivotCache" && element.Attribute(relationshipId) is not null)
+            .ToArray())
+        {
+            string id = (string)cache.Attribute(relationshipId)!;
+            if (!workbookPart.RelationshipExists(id))
+            {
+                throw new InvalidDataException($"Pivot cache relationship '{id}' does not exist.");
+            }
+
+            PackageRelationship relationship = workbookPart.GetRelationship(id);
+            Uri target = PackUriHelper.ResolvePartUri(workbookPart.Uri, relationship.TargetUri);
+            if (usedPivotCaches.Contains(target))
+            {
+                continue;
+            }
+
+            // An emptied list goes too, up to an empty extension list: the schema requires entries.
+            XElement? parent = cache.Parent;
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(cache);
+            workbookPart.DeleteRelationship(id);
+            while (parent is not null && parent != root && !parent.HasElements)
+            {
+                XElement? next = parent.Parent;
+                OpenXmlPartXml.RemoveWithLeadingWhitespace(parent);
+                parent = next;
+            }
+        }
+    }
+
+    private static void PointViewsAtKeptSheets(OpenXmlExtractWorkbook workbook, SheetSelection selection, int[] newPosition)
+    {
+        XElement root = workbook.Document.Root!;
+        int firstVisible = selection.Kept.First(sheet => workbook.Sheets[sheet].Visible);
+
+        int Target(int? oldPosition) =>
+            oldPosition is int position && position < newPosition.Length && newPosition[position] >= 0 && workbook.Sheets[position].Visible
+                ? newPosition[position]
+                : newPosition[firstVisible];
+
+        foreach (XElement view in root.Element(Main + "bookViews")?.Elements(Main + "workbookView") ?? [])
+        {
+            foreach (string attribute in new[] { "activeTab", "firstSheet" })
+            {
+                int target = Target(ParsePosition((string?)view.Attribute(attribute)) ?? 0);
+                if (view.Attribute(attribute) is not null || target != 0)
+                {
+                    view.SetAttributeValue(attribute, target.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+        }
+
+        HashSet<string> removedIds = new(
+            selection.Removed.Select(sheet => (string?)workbook.Sheets[sheet].Element.Attribute("sheetId") ?? string.Empty),
+            StringComparer.Ordinal);
+        string? firstVisibleId = (string?)workbook.Sheets[firstVisible].Element.Attribute("sheetId");
+        foreach (XElement view in root.Element(Main + "customWorkbookViews")?.Elements(Main + "customWorkbookView") ?? [])
+        {
+            if ((string?)view.Attribute("activeSheetId") is { } active && removedIds.Contains(active) && firstVisibleId is not null)
+            {
+                view.SetAttributeValue("activeSheetId", firstVisibleId);
+            }
+        }
+    }
+
+    // As values does: the calculation chain lists removed cells, and full calculation on load
+    // replaces the frozen and removed results' dependents.
+    private static void RequestFullCalculation(OpenXmlExtractWorkbook workbook)
+    {
+        PackagePart workbookPart = workbook.WorkbookPart;
+        foreach (string type in new[]
+        {
+            OpenXmlExtractWorkbook.CalculationChainRelationship,
+            OpenXmlExtractWorkbook.VolatileDependenciesRelationship,
+        })
+        {
+            foreach (PackageRelationship relationship in workbookPart.GetRelationshipsByType(type).ToArray())
+            {
+                workbookPart.DeleteRelationship(relationship.Id);
+            }
+        }
+
+        XElement root = workbook.Document.Root!;
+        XElement? calculation = root.Element(Main + "calcPr");
+        if (calculation is null)
+        {
+            calculation = new XElement(Main + "calcPr");
+            XElement anchor = CalculationAnchors
+                .Select(name => root.Element(Main + name))
+                .First(element => element is not null)!;
+            anchor.AddAfterSelf(calculation);
+        }
+
+        calculation.SetAttributeValue("calcId", "0");
+        calculation.SetAttributeValue("calcCompleted", "0");
+        calculation.SetAttributeValue("forceFullCalc", "1");
+        calculation.SetAttributeValue("fullCalcOnLoad", "1");
+    }
+
+    // Deletes what only the removed sheets, links, caches, and the calculation chain reached.
+    // Parts no relationship reached in the source are not this tool's to delete.
+    internal static void DeleteUnreachableParts(Package package, HashSet<Uri> reachableBefore)
+    {
+        HashSet<Uri> reachableAfter = OpenXmlExtractWorkbook.ReachableParts(package);
+        foreach (Uri part in reachableBefore.Where(part => !reachableAfter.Contains(part)).ToArray())
+        {
+            package.DeletePart(part);
+        }
+    }
+
+    internal static void DropSheetTitles(Package package)
+    {
+        PackageRelationship? relationship = package
+            .GetRelationshipsByType(OpenXmlExtractWorkbook.ExtendedPropertiesRelationship)
+            .FirstOrDefault(candidate => candidate.TargetMode == TargetMode.Internal);
+        if (relationship is null)
+        {
+            return;
+        }
+
+        Uri uri = PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), relationship.TargetUri);
+        if (!package.PartExists(uri))
+        {
+            return;
+        }
+
+        PackagePart part = package.GetPart(uri);
+        XDocument document = OpenXmlPartXml.Load(part);
+        XNamespace properties = ExtendedPropertiesNamespace;
+        XElement[] titles = [.. document.Root?.Elements()
+            .Where(element => element.Name == properties + "HeadingPairs" || element.Name == properties + "TitlesOfParts") ?? []];
+        if (titles.Length == 0)
+        {
+            return;
+        }
+
+        foreach (XElement element in titles)
+        {
+            OpenXmlPartXml.RemoveWithLeadingWhitespace(element);
+        }
+
+        OpenXmlPartXml.Save(part, document);
+    }
+
+    private static bool IsCell(XmlReader reader) =>
+        reader.NodeType == XmlNodeType.Element &&
+        reader.LocalName == "c" &&
+        reader.NamespaceURI == Main.NamespaceName;
+
+    private static int SharedStringIndex(XElement cell, string sheetName)
+    {
+        string? value = cell.Element(Main + "v")?.Value;
+        return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int index)
+            ? index
+            : throw new InvalidDataException(
+                $"Worksheet '{sheetName}', cell '{(string?)cell.Attribute("r")}' has the invalid shared-string index '{value}'.");
+    }
+
+    private static string SharedGroup(XElement formula, XElement cell, string sheetName) =>
+        (string?)formula.Attribute("si") ??
+        throw new InvalidDataException(
+            $"Worksheet '{sheetName}', cell '{(string?)cell.Attribute("r")}' shares a formula without a group index.");
+
+    private static int? ParsePosition(string? value) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int position) ? position : null;
+
+    /// <summary>What pass 1 learned about one kept worksheet.</summary>
+    /// <param name="FrozenSharedGroups">Shared-formula groups whose every cell is frozen, by group index.</param>
+    /// <param name="FreezesAny">Whether any cell formula other than a data table is frozen.</param>
+    private sealed record SheetPlan(IReadOnlyDictionary<string, FormulaTaint> FrozenSharedGroups, bool FreezesAny);
+
+    /// <summary>A kept table part, loaded, with its tainted formula definitions already removed.</summary>
+    private sealed record TableRewrite(PackagePart Part, XDocument Document, int Removed);
+}

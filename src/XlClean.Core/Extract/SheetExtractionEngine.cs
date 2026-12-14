@@ -1,0 +1,315 @@
+namespace XlClean.Core.Extract;
+
+using System.Diagnostics.CodeAnalysis;
+
+/// <summary>Describes one immutable batch of sheet extractions.</summary>
+public sealed class SheetExtractionRequest
+{
+    /// <summary>Initializes a new sheet-extraction request.</summary>
+    /// <param name="inputPaths">Workbook paths to process in order.</param>
+    /// <param name="outputDirectory">Directory in which outputs are created.</param>
+    /// <param name="sheetNames">Worksheets to keep, matched as Excel compares names; every workbook must have all of them.</param>
+    /// <exception cref="ArgumentException">
+    /// An input path or sheet name is blank, either sequence is empty, a sheet is named twice
+    /// (ignoring case), or the output directory is invalid.
+    /// </exception>
+    public SheetExtractionRequest(IEnumerable<string> inputPaths, string outputDirectory, IEnumerable<string> sheetNames)
+    {
+        ArgumentNullException.ThrowIfNull(inputPaths);
+        ArgumentNullException.ThrowIfNull(sheetNames);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+
+        string[] inputs = inputPaths.ToArray();
+        if (inputs.Length == 0)
+        {
+            throw new ArgumentException("At least one input workbook is required.", nameof(inputPaths));
+        }
+
+        if (inputs.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("Input workbook paths cannot be blank.", nameof(inputPaths));
+        }
+
+        string[] sheets = sheetNames.ToArray();
+        if (sheets.Length == 0)
+        {
+            throw new ArgumentException("At least one sheet to keep is required.", nameof(sheetNames));
+        }
+
+        if (sheets.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("Sheet names cannot be blank.", nameof(sheetNames));
+        }
+
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string sheet in sheets)
+        {
+            if (!seen.Add(sheet))
+            {
+                throw new ArgumentException(DuplicateSheetMessage(sheet), nameof(sheetNames));
+            }
+        }
+
+        InputPaths = Array.AsReadOnly(inputs);
+        OutputDirectory = Path.GetFullPath(outputDirectory);
+        SheetNames = Array.AsReadOnly(sheets);
+    }
+
+    /// <summary>Gets the workbook paths to process in order.</summary>
+    public IReadOnlyList<string> InputPaths { get; }
+
+    /// <summary>Gets the destination directory.</summary>
+    public string OutputDirectory { get; }
+
+    /// <summary>Gets the worksheets to keep, as requested.</summary>
+    public IReadOnlyList<string> SheetNames { get; }
+
+    /// <summary>The message for a sheet named twice, shared with the command line.</summary>
+    public static string DuplicateSheetMessage(string sheetName) => $"Sheet '{sheetName}' was named more than once.";
+}
+
+/// <summary>What a sheet extraction changed in one published workbook.</summary>
+/// <param name="KeptSheets">The kept sheets, in workbook order, with their workbook spelling.</param>
+/// <param name="RemovedSheets">Every other sheet, in workbook order.</param>
+/// <param name="FrozenFormulas">Cell formulas replaced by their saved values.</param>
+/// <param name="RemovedDefinedNames">Defined names deleted because they read what was removed.</param>
+/// <param name="RemovedExternalLinks">Links to other workbooks removed.</param>
+/// <param name="RemovedTableFormulaDefinitions">
+/// Table calculated-column and totals-row formula definitions removed because they read what was
+/// removed.
+/// </param>
+public sealed record SheetExtractionChanges(
+    IReadOnlyList<string> KeptSheets,
+    IReadOnlyList<string> RemovedSheets,
+    int FrozenFormulas,
+    int RemovedDefinedNames,
+    int RemovedExternalLinks,
+    int RemovedTableFormulaDefinitions);
+
+/// <summary>The observable outcome for one input workbook.</summary>
+/// <param name="Changes">What changed; null exactly when the workbook failed.</param>
+public sealed record SheetExtractionFileResult(
+    string InputPath,
+    string? OutputPath,
+    WorkbookFailureKind FailureKind,
+    string? ErrorMessage,
+    SheetExtractionChanges? Changes,
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>Gets a value indicating whether a complete output was published.</summary>
+    public bool Succeeded => FailureKind == WorkbookFailureKind.None;
+}
+
+/// <summary>Summarizes a completed batch while retaining every per-file result.</summary>
+public sealed class SheetExtractionBatchResult
+{
+    /// <summary>Initializes a batch result.</summary>
+    /// <param name="files">Results in the same order as the request.</param>
+    public SheetExtractionBatchResult(IEnumerable<SheetExtractionFileResult> files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        Files = Array.AsReadOnly(files.ToArray());
+    }
+
+    /// <summary>Gets all per-file outcomes in request order.</summary>
+    public IReadOnlyList<SheetExtractionFileResult> Files { get; }
+
+    /// <summary>Gets the number of published outputs.</summary>
+    public int SucceededCount => Files.Count(file => file.Succeeded);
+
+    /// <summary>Gets the number of failed inputs.</summary>
+    public int FailedCount => Files.Count - SucceededCount;
+}
+
+/// <summary>Reports cancellation while retaining results for files that finished before it.</summary>
+[SuppressMessage(
+    "Design",
+    "CA1032:Implement standard exception constructors",
+    Justification = "Only the engine creates this result-carrying cancellation exception.")]
+public sealed class SheetExtractionCanceledException : OperationCanceledException
+{
+    /// <summary>Initializes a cancellation result for a partially completed batch.</summary>
+    /// <param name="completedResult">Files completed before cancellation was observed.</param>
+    /// <param name="cancellationToken">The token that canceled the operation.</param>
+    /// <param name="innerException">The cancellation exception raised inside the engine.</param>
+    public SheetExtractionCanceledException(
+        SheetExtractionBatchResult completedResult,
+        CancellationToken cancellationToken,
+        Exception? innerException = null)
+        : base("The sheet-extraction batch was canceled.", innerException, cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(completedResult);
+        CompletedResult = completedResult;
+    }
+
+    /// <summary>Gets the immutable results published before cancellation.</summary>
+    public SheetExtractionBatchResult CompletedResult { get; }
+}
+
+/// <summary>
+/// Produces a copy of each workbook that holds only the named worksheets. Formulas among the kept
+/// sheets stay; a formula that reads anything that is no longer there becomes its saved value.
+/// </summary>
+/// <remarks>
+/// The rules are in plans/extract.md. The safety guarantees belong to
+/// <see cref="WorkbookBatchPipeline"/>; every output is also checked cell by cell against its
+/// source, and its references re-read, before it is published.
+/// </remarks>
+public static class SheetExtractionEngine
+{
+    /// <summary>
+    /// Phrase in the warning for formulas frozen because they call INDIRECT, whose first number
+    /// is their count. Keep the phrases of all warnings stable; a front end may recognize them.
+    /// </summary>
+    public const string IndirectWarningPhrase = "because they call INDIRECT";
+
+    /// <summary>
+    /// Phrase in the warning for conditional formats, data validations, and other formulas outside
+    /// the cells that call INDIRECT or another sheet-dependent function and were kept, whose first
+    /// number is their count.
+    /// </summary>
+    public const string IndirectLocationWarningPhrase = "outside the cells call INDIRECT";
+
+    /// <summary>Phrase in the warning for hyperlinks to removed sheets, whose first number is their count.</summary>
+    public const string HyperlinkWarningPhrase = "point to removed sheets";
+
+    /// <summary>Phrase in the warning for a workbook with a VBA project.</summary>
+    public const string MacroWarningPhrase = "VBA project";
+
+    /// <summary>The package relationship to the thumbnail picture, in both formats.</summary>
+    internal const string ThumbnailRelationship = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
+
+    /// <summary>Extracts sheets from all requested workbooks sequentially on a worker thread.</summary>
+    /// <param name="request">Immutable inputs.</param>
+    /// <param name="progress">Optional coarse progress sink.</param>
+    /// <param name="cancellationToken">Stops before publication and removes temporary files.</param>
+    /// <returns>One explicit result for every requested input path.</returns>
+    /// <exception cref="IOException">The output directory cannot be created or resolved.</exception>
+    /// <exception cref="UnauthorizedAccessException">The output directory cannot be accessed.</exception>
+    /// <exception cref="SheetExtractionCanceledException">
+    /// Cancellation was observed after the batch started. The exception retains completed results.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Cancellation prevented the worker from starting.</exception>
+    public static Task<SheetExtractionBatchResult> ExtractAsync(
+        SheetExtractionRequest request,
+        IProgress<WorkbookProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return Task.Run(
+            () =>
+            {
+                try
+                {
+                    return ToBatchResult(WorkbookBatchPipeline.Run(
+                        request.InputPaths,
+                        request.OutputDirectory,
+                        new SheetExtractionOperation(request),
+                        progress,
+                        cancellationToken));
+                }
+                catch (WorkbookBatchCanceledException<SheetExtractionReport> exception)
+                {
+                    throw new SheetExtractionCanceledException(
+                        ToBatchResult(exception.Completed),
+                        exception.CancellationToken,
+                        exception.InnerException);
+                }
+            },
+            cancellationToken);
+    }
+
+    internal static string IndirectWarning(int count) =>
+        $"{count} formulas were replaced by their saved values {IndirectWarningPhrase}, whose target cannot be checked.";
+
+    internal static string IndirectLocationWarning(int count) =>
+        $"{count} formulas {IndirectLocationWarningPhrase} or another function that depends on the set of sheets; " +
+        "they were kept, and their targets were not checked.";
+
+    internal static string HyperlinkWarning(int count) =>
+        $"{count} hyperlinks {HyperlinkWarningPhrase} and no longer lead anywhere.";
+
+    internal static string MacroWarning() =>
+        $"The workbook has a {MacroWarningPhrase}, which was kept unchanged; macros that refer to removed sheets will fail.";
+
+    /// <summary>
+    /// Deletes the package thumbnail, which pictures the source's first sheet, a removed one
+    /// perhaps; the part goes with the unreachable-part cleanup.
+    /// </summary>
+    internal static void DeleteThumbnail(System.IO.Packaging.Package package)
+    {
+        foreach (System.IO.Packaging.PackageRelationship thumbnail in package.GetRelationshipsByType(ThumbnailRelationship).ToArray())
+        {
+            package.DeleteRelationship(thumbnail.Id);
+        }
+    }
+
+    private static SheetExtractionBatchResult ToBatchResult(IReadOnlyList<WorkbookFileOutcome<SheetExtractionReport>> outcomes) =>
+        new(outcomes.Select(outcome => new SheetExtractionFileResult(
+            outcome.InputPath,
+            outcome.OutputPath,
+            outcome.FailureKind,
+            outcome.ErrorMessage,
+            outcome.Changes?.Changes,
+            outcome.Changes?.Warnings ?? Array.Empty<string>())));
+
+    /// <summary>What the operation reports for a published workbook.</summary>
+    /// <param name="IndirectLocations">
+    /// Kept formulas outside the cells (conditional formats, data validations, and the like) that
+    /// call INDIRECT or another sheet-dependent function; they stay, so their targets are not checked.
+    /// </param>
+    internal sealed record SheetExtractionReport(SheetExtractionChanges Changes, IReadOnlyList<string> Warnings, int IndirectLocations = 0);
+
+    /// <summary>
+    /// Sheet extraction as a pipeline operation. The selection and taint model, the request and
+    /// result types, and this dispatch are format-independent; each format supplies a transform
+    /// and a verifier.
+    /// </summary>
+    private sealed class SheetExtractionOperation(SheetExtractionRequest request)
+        : IWorkbookOperation<SheetExtractionReport>
+    {
+        public string OutputNameSuffix => "_시트추출";
+
+        public SheetExtractionReport Transform(WorkbookFile file, CancellationToken cancellationToken)
+        {
+            SheetExtractionReport report = file.Format == WorkbookFormat.Binary
+                ? XlsbSheetExtractor.Transform(file, request.SheetNames, cancellationToken)
+                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(file, request.SheetNames, cancellationToken));
+            return report.IndirectLocations > 0
+                ? report with { Warnings = Array.AsReadOnly([.. report.Warnings, IndirectLocationWarning(report.IndirectLocations)]) }
+                : report;
+        }
+
+        public void Verify(WorkbookFile file, SheetExtractionReport changes, CancellationToken cancellationToken)
+        {
+            if (file.Format == WorkbookFormat.Binary)
+            {
+                XlsbExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, changes.Changes, cancellationToken);
+                return;
+            }
+
+            DescribingMalformedPackage(() =>
+            {
+                OpenXmlExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, cancellationToken);
+                return changes;
+            });
+        }
+
+        // System.IO.Packaging reports a malformed relationship target, such as one
+        // PackUriHelper.ResolvePartUri cannot resolve, as an ArgumentException, which the pipeline
+        // would report as invalid input. It describes the workbook, as the pipeline already
+        // treats it for .xlsb.
+        private static T DescribingMalformedPackage<T>(Func<T> step)
+        {
+            try
+            {
+                return step();
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidDataException($"The workbook package is malformed: {exception.Message}", exception);
+            }
+        }
+    }
+}

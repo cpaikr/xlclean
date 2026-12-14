@@ -157,6 +157,44 @@ public sealed class XlsbFormulaRemovalTests
     }
 
     [TestMethod]
+    [DataRow(3, true, DisplayName = "anchor above the boundary")]
+    [DataRow(2, false, DisplayName = "anchor at the boundary")]
+    public async Task SharedFormulaAnchoredBelowItsFirstRowShrinksOnlyWhileTheAnchorStaysAFormula(int startRow, bool shrinks)
+    {
+        // B1:B4 belongs to B2, the cell its record follows ([MS-XLSB] 2.5.98.40), not to B1.
+        string inputPath = Path.Combine(testDirectory, "Anchor.xlsb");
+        string outputDirectory = Path.Combine(testDirectory, "output");
+        CreateWorkbook(
+            inputPath,
+            false,
+            new BinarySheet(
+                "Data",
+                [
+                    Row(0), FormulaNumberCell(1, 1),
+                    Row(1), FormulaNumberCell(1, 2), RangeRecord(SharedFormula, 0, 3, 1, 1),
+                    Row(2), FormulaNumberCell(1, 3),
+                    Row(3), FormulaNumberCell(1, 4),
+                ]));
+
+        FormulaRemovalFileResult result = await ConvertSingleAsync(inputPath, startRow, outputDirectory);
+
+        if (shrinks)
+        {
+            Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+            Record shared = ReadRecords(result.OutputPath!, "/xl/worksheets/sheet1.bin").Single(record => record.Type == SharedFormula);
+            Assert.AreEqual(1U, BinaryPrimitives.ReadUInt32LittleEndian(shared.Data.AsSpan(4)));
+        }
+        else
+        {
+            // Shortened to B1, the range would follow a converted cell and B1 would share its formula.
+            Assert.AreEqual(WorkbookFailureKind.FormulaRangeCrossesBoundary, result.FailureKind);
+            StringAssert.Contains(result.ErrorMessage, "shared formula");
+            StringAssert.Contains(result.ErrorMessage, "B1:B4");
+            Assert.IsFalse(Directory.EnumerateFiles(outputDirectory).Any());
+        }
+    }
+
+    [TestMethod]
     [DataRow(ArrayFormula, "array formula")]
     [DataRow(DataTable, "data-table formula")]
     public async Task MultiCellDefinitionCrossingStartRowFailsWithoutOutput(int recordType, string kind)

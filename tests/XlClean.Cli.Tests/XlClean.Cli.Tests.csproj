@@ -12,4 +12,9 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\XlClean.Cli\XlClean.Cli.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- An Excel-saved .xlsb; see ..\XlClean.Core.Tests\Fixtures\README.md. -->
+    <None Include="..\XlClean.Core.Tests\Fixtures\ExtractExternal.xlsb" Link="Fixtures\ExtractExternal.xlsb" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

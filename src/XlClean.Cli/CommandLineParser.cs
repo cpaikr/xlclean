@@ -3,6 +3,7 @@ namespace XlClean.Cli;
 using System.Diagnostics;
 using System.Globalization;
 using XlClean.Core;
+using XlClean.Core.Extract;
 
 internal static class CommandLineParser
 {
@@ -15,6 +16,7 @@ internal static class CommandLineParser
         {
             CliCommand.Values => "values",
             CliCommand.Styles => "styles",
+            CliCommand.Extract => "extract",
             CliCommand.Upgrade => "upgrade",
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, null),
         };
@@ -124,14 +126,17 @@ internal static class CommandLineParser
         return CommandLineParseResult.Upgrade(checkOnly);
     }
 
-    // Every workbook command takes --output and workbooks; only values takes a scope.
+    // Every workbook command takes --output and workbooks; only values takes a scope, and only
+    // extract takes sheets.
     private static CommandLineParseResult ParseCommand(CliCommand command, IReadOnlyList<string> arguments)
     {
         bool allowsScope = command == CliCommand.Values;
+        bool allowsSheets = command == CliCommand.Extract;
         string? outputDirectory = null;
         int startRow = 1;
         bool startRowWasSet = false;
         List<string> excludedPatterns = [];
+        List<string> sheetNames = [];
         List<string> inputPaths = [];
         bool optionsEnded = false;
 
@@ -156,7 +161,8 @@ internal static class CommandLineParser
                     ref outputDirectory,
                     ref startRow,
                     ref startRowWasSet,
-                    excludedPatterns);
+                    excludedPatterns,
+                    sheetNames);
                 if (failure is not null)
                 {
                     return failure;
@@ -165,7 +171,7 @@ internal static class CommandLineParser
                 continue;
             }
 
-            if (!optionsEnded && (argument == "-o" || (allowsScope && argument is "-r" or "-x")))
+            if (!optionsEnded && (argument == "-o" || (allowsScope && argument is "-r" or "-x") || (allowsSheets && argument == "-s")))
             {
                 string? value = ReadFollowingValue(arguments, ref index);
                 if (value is null)
@@ -178,6 +184,7 @@ internal static class CommandLineParser
                     "-o" => SetOutputDirectory(value, ref outputDirectory),
                     "-r" => SetStartRow(value, ref startRow, ref startRowWasSet),
                     "-x" => AddExcludedPattern(value, excludedPatterns),
+                    "-s" => AddSheetName(value, sheetNames),
                     _ => throw new UnreachableException(),
                 };
                 if (error is not null)
@@ -186,6 +193,11 @@ internal static class CommandLineParser
                 }
 
                 continue;
+            }
+
+            if (!optionsEnded && !allowsSheets && argument == "-s")
+            {
+                return CommandLineParseResult.Failure(command, "Option '-s' applies only to 'xlclean extract'.");
             }
 
             if (!optionsEnded && !allowsScope && argument is "-r" or "-x")
@@ -206,6 +218,11 @@ internal static class CommandLineParser
             return CommandLineParseResult.Failure(command, "Required option '--output' was not provided.");
         }
 
+        if (allowsSheets && sheetNames.Count == 0)
+        {
+            return CommandLineParseResult.Failure(command, "Required option '--sheet' was not provided.");
+        }
+
         if (inputPaths.Count == 0)
         {
             return CommandLineParseResult.Failure(command, "At least one input workbook is required.");
@@ -215,7 +232,8 @@ internal static class CommandLineParser
             inputPaths.AsReadOnly(),
             outputDirectory,
             startRow,
-            excludedPatterns.AsReadOnly()));
+            excludedPatterns.AsReadOnly(),
+            sheetNames.AsReadOnly()));
     }
 
     private static CommandLineParseResult? ParseLongOption(
@@ -228,14 +246,21 @@ internal static class CommandLineParser
         ref string? outputDirectory,
         ref int startRow,
         ref bool startRowWasSet,
-        List<string> excludedPatterns)
+        List<string> excludedPatterns,
+        List<string> sheetNames)
     {
+        bool allowsSheets = command == CliCommand.Extract;
         if (!allowsScope && option is "--start-row" or "--exclude")
         {
             return CommandLineParseResult.Failure(command, $"Option '{option}' applies only to 'xlclean values'.");
         }
 
-        if (option != "--output" && !(allowsScope && option is "--start-row" or "--exclude"))
+        if (!allowsSheets && option == "--sheet")
+        {
+            return CommandLineParseResult.Failure(command, "Option '--sheet' applies only to 'xlclean extract'.");
+        }
+
+        if (option != "--output" && option != "--sheet" && !(allowsScope && option is "--start-row" or "--exclude"))
         {
             return CommandLineParseResult.Failure(command, $"Unknown option '{option}'.");
         }
@@ -251,6 +276,7 @@ internal static class CommandLineParser
             "--output" => SetOutputDirectory(value, ref outputDirectory),
             "--start-row" => SetStartRow(value, ref startRow, ref startRowWasSet),
             "--exclude" => AddExcludedPattern(value, excludedPatterns),
+            "--sheet" => AddSheetName(value, sheetNames),
             _ => throw new UnreachableException(),
         };
         return error is null ? null : CommandLineParseResult.Failure(command, error);
@@ -303,6 +329,23 @@ internal static class CommandLineParser
         return null;
     }
 
+    // Excel compares sheet names ignoring case, so naming a sheet twice is a mistake.
+    private static string? AddSheetName(string value, List<string> sheetNames)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "Sheet names cannot be blank.";
+        }
+
+        if (sheetNames.Contains(value, StringComparer.OrdinalIgnoreCase))
+        {
+            return SheetExtractionRequest.DuplicateSheetMessage(value);
+        }
+
+        sheetNames.Add(value);
+        return null;
+    }
+
     private static bool TrySplitLongOption(
         string argument,
         out string option,
@@ -344,16 +387,19 @@ internal static class CommandLineParser
     }
 }
 
+/// <param name="SheetNames">The worksheets extract keeps; empty for other commands.</param>
 internal sealed record CommandLineOptions(
     IReadOnlyList<string> InputPaths,
     string OutputDirectory,
     int StartRow,
-    IReadOnlyList<string> ExcludedSheetNamePatterns);
+    IReadOnlyList<string> ExcludedSheetNamePatterns,
+    IReadOnlyList<string> SheetNames);
 
 internal enum CliCommand
 {
     Values,
     Styles,
+    Extract,
     Upgrade,
 }
 
@@ -369,7 +415,7 @@ internal enum CommandLineParseKind
 /// The command the arguments selected. For help it chooses between root and
 /// command help; for a failure it is null when no valid command was given.
 /// </param>
-/// <param name="Options">The workbook options of a successful values or styles command.</param>
+/// <param name="Options">The workbook options of a successful values, styles, or extract command.</param>
 /// <param name="CheckOnly">Whether a successful upgrade command only reports.</param>
 internal sealed record CommandLineParseResult(
     CommandLineParseKind Kind,

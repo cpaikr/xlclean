@@ -1,0 +1,926 @@
+namespace XlClean.Core.Tests;
+
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Xml.Linq;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Validation;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XlClean.Core.Extract;
+using static XlClean.Core.Tests.ExtractTestWorkbook;
+
+[TestClass]
+public sealed class SheetExtractionEngineTests
+{
+    private const string DrawingRelationship = RelationshipNamespace + "/drawing";
+    private const string ChartRelationship = RelationshipNamespace + "/chart";
+    private const string DrawingContentType = "application/vnd.openxmlformats-officedocument.drawing+xml";
+    private const string ChartContentType = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+    private const string Xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+    private const string Chart = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    private const string A14 = "http://schemas.microsoft.com/office/drawing/2010/main";
+    private const string ThumbnailRelationship = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
+
+    private static readonly XNamespace MainNamespace = Main;
+
+    private string testDirectory = null!;
+    private string outputDirectory = null!;
+
+    [TestInitialize]
+    public void Initialize()
+    {
+        testDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "XlClean.Tests",
+            Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture));
+        outputDirectory = Path.Combine(testDirectory, "out");
+        Directory.CreateDirectory(testDirectory);
+    }
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        if (Directory.Exists(testDirectory))
+        {
+            Directory.Delete(testDirectory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task KeepsNamedSheetsAndFreezesWhatTheyReadFromTheRest()
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Summary", """<row r="1"><c r="A1"><f>Data!A1*2</f><v>20</v></c><c r="B1"><f>Notes!A1+1</f><v>2</v></c><c r="C1" t="s"><v>0</v></c></row>""")
+            .Sheet("Data", """<row r="1"><c r="A1"><v>10</v></c><c r="B1" t="s"><v>1</v></c></row>""")
+            .Sheet("Notes", """<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="s"><v>2</v></c></row>""")
+            .Strings("kept text", "removed secret", "kept note")
+            .AppProperties()
+            .CalcChain()
+            .Save(input);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "summary", "NOTES");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(Path.Combine(outputDirectory, "Book_시트추출.xlsx"), result.OutputPath);
+        SheetExtractionChanges changes = result.Changes!;
+        Assert.AreEqual("Summary,Notes", string.Join(',', changes.KeptSheets));
+        Assert.AreEqual("Data", string.Join(',', changes.RemovedSheets));
+        Assert.AreEqual(1, changes.FrozenFormulas);
+        Assert.IsEmpty(result.Warnings);
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+
+        string output = result.OutputPath!;
+        XElement summary = Root(output, WorksheetUri(0));
+        Assert.IsNull(Cell(summary, "A1").Element(MainNamespace + "f"));
+        Assert.AreEqual("20", Cell(summary, "A1").Element(MainNamespace + "v")!.Value);
+        Assert.AreEqual("Notes!A1+1", Cell(summary, "B1").Element(MainNamespace + "f")!.Value);
+        Assert.AreEqual("0", Cell(summary, "C1").Element(MainNamespace + "v")!.Value);
+        Assert.AreEqual("1", Cell(Root(output, WorksheetUri(2)), "B1").Element(MainNamespace + "v")!.Value);
+        Assert.IsFalse(PartExists(output, WorksheetUri(1)));
+        Assert.IsFalse(PartExists(output, CalcChainUri));
+
+        Assert.DoesNotContain("removed secret", AllText(output));
+        Assert.DoesNotContain("Data", ReadPart(output, AppUri));
+        StringAssert.Contains(ReadPart(output, SharedStringsUri), """count="2" uniqueCount="2">""");
+
+        XElement workbook = Root(output, WorkbookUri);
+        XElement calculation = workbook.Element(MainNamespace + "calcPr")!;
+        Assert.AreEqual("1", (string?)calculation.Attribute("fullCalcOnLoad"));
+        Assert.AreEqual(
+            "Summary,Notes",
+            string.Join(',', workbook.Descendants(MainNamespace + "sheet").Select(sheet => (string?)sheet.Attribute("name"))));
+    }
+
+    [TestMethod]
+    public async Task OutputOfAnSdkWorkbookPassesSchemaValidation()
+    {
+        string input = Path.Combine(testDirectory, "Sdk.xlsx");
+        using (SpreadsheetDocument document = SpreadsheetDocument.Create(input, DocumentFormat.OpenXml.SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart workbookPart = document.AddWorkbookPart();
+            DocumentFormat.OpenXml.Spreadsheet.Sheets sheets = new();
+            workbookPart.Workbook = new DocumentFormat.OpenXml.Spreadsheet.Workbook(sheets);
+            foreach ((string name, string formula, string value) in new[] { ("Keep", "Drop!A1", "5"), ("Drop", "1+1", "2"), ("Also", "Keep!A1", "5") })
+            {
+                WorksheetPart worksheetPart = workbookPart.AddNewPart<WorksheetPart>();
+                worksheetPart.Worksheet = new DocumentFormat.OpenXml.Spreadsheet.Worksheet(new DocumentFormat.OpenXml.Spreadsheet.SheetData(
+                    new DocumentFormat.OpenXml.Spreadsheet.Row(new DocumentFormat.OpenXml.Spreadsheet.Cell
+                    {
+                        CellReference = "A1",
+                        CellFormula = new DocumentFormat.OpenXml.Spreadsheet.CellFormula(formula),
+                        CellValue = new DocumentFormat.OpenXml.Spreadsheet.CellValue(value),
+                    })
+                    { RowIndex = 1U }));
+                sheets.Append(new DocumentFormat.OpenXml.Spreadsheet.Sheet
+                {
+                    Id = workbookPart.GetIdOfPart(worksheetPart),
+                    SheetId = (uint)sheets.ChildElements.Count + 1,
+                    Name = name,
+                });
+            }
+
+            workbookPart.Workbook.Append(new DocumentFormat.OpenXml.Spreadsheet.DefinedNames(
+                new DocumentFormat.OpenXml.Spreadsheet.DefinedName("Drop!$A$1") { Name = "Gone" },
+                new DocumentFormat.OpenXml.Spreadsheet.DefinedName("Also!$A$1") { Name = "Local", LocalSheetId = 2U }));
+        }
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep", "Also");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        using SpreadsheetDocument output = SpreadsheetDocument.Open(result.OutputPath!, false);
+        ValidationErrorInfo[] errors = [.. new OpenXmlValidator().Validate(output)];
+        Assert.IsEmpty(errors, string.Join(Environment.NewLine, errors.Select(error => error.Description)));
+        Assert.AreEqual(1, result.Changes!.RemovedDefinedNames);
+        DocumentFormat.OpenXml.Spreadsheet.DefinedName local = output.WorkbookPart!.Workbook!.DefinedNames!
+            .Elements<DocumentFormat.OpenXml.Spreadsheet.DefinedName>().Single();
+        Assert.AreEqual(1U, local.LocalSheetId?.Value);
+    }
+
+    [TestMethod]
+    public async Task TaintedSharedFormulaFreezesTheWholeGroupAndKeepsOthers()
+    {
+        string input = Path.Combine(testDirectory, "Shared.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f t="shared" ref="A1:A3" si="0">Gone!A1</f><v>1</v></c><c r="B1"><f t="shared" ref="B1:B2" si="1">A1*2</f><v>2</v></c></row>""" +
+                """<row r="2"><c r="A2"><f t="shared" si="0"/><v>2</v></c><c r="B2"><f t="shared" si="1"/><v>4</v></c></row>""" +
+                """<row r="3"><c r="A3"><f t="shared" si="0"/><v>3</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(3, result.Changes!.FrozenFormulas);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        foreach (string reference in new[] { "A1", "A2", "A3" })
+        {
+            Assert.IsNull(Cell(sheet, reference).Element(MainNamespace + "f"), reference);
+        }
+
+        Assert.AreEqual("A1*2", Cell(sheet, "B1").Element(MainNamespace + "f")!.Value);
+        Assert.IsNotNull(Cell(sheet, "B2").Element(MainNamespace + "f"));
+    }
+
+    [TestMethod]
+    public async Task SharedCellWithoutDefinitionIsFrozen()
+    {
+        string input = Path.Combine(testDirectory, "Orphan.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="2"><c r="A2"><f t="shared" si="7"/><v>2</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+    }
+
+    [TestMethod]
+    public async Task TaintedArrayFormulaLosesItsDefinition()
+    {
+        string input = Path.Combine(testDirectory, "Array.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f t="array" ref="A1:A2">Gone!A1:A2</f><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>""" +
+                """<row r="3"><c r="A3"><f t="array" ref="A3">SUM(A1:A2)</f><v>3</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        Assert.IsNull(Cell(sheet, "A1").Element(MainNamespace + "f"));
+        Assert.AreEqual("2", Cell(sheet, "A2").Element(MainNamespace + "v")!.Value);
+        Assert.AreEqual("SUM(A1:A2)", Cell(sheet, "A3").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task TableFormulaDefinitionThatReadsARemovedSheetIsRemoved()
+    {
+        string input = Path.Combine(testDirectory, "Table.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" t="inlineStr"><is><t>C</t></is></c></row>""" +
+                """<row r="2"><c r="A2"><v>1</v></c><c r="B2"><f>Gone!A1</f><v>5</v></c><c r="C2"><f>Sales[[#This Row],[A]]*2</f><v>2</v></c></row>""" +
+                """<row r="3"><c r="A3"><v>1</v></c><c r="B3"><v>5</v></c><c r="C3"><v>2</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>5</v></c></row>""")
+            .Table(
+                "Keep",
+                $"""<table xmlns="{Main}" id="1" name="Sales" displayName="Sales" ref="A1:C3" totalsRowCount="1"><tableColumns count="3"><tableColumn id="1" name="A" totalsRowFunction="sum"/><tableColumn id="2" name="B" totalsRowFunction="custom"><calculatedColumnFormula>Gone!A1</calculatedColumnFormula><totalsRowFormula>SUM(Gone!A1)</totalsRowFormula></tableColumn><tableColumn id="3" name="C"><calculatedColumnFormula>Sales[[#This Row],[A]]*2</calculatedColumnFormula></tableColumn></tableColumns></table>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(2, result.Changes.RemovedTableFormulaDefinitions);
+        string table = ReadPart(result.OutputPath!, "/xl/tables/table1_1.xml");
+        Assert.DoesNotContain("Gone", table);
+        StringAssert.Contains(table, """totalsRowFunction="custom""");
+        StringAssert.Contains(table, "<calculatedColumnFormula>Sales[[#This Row],[A]]*2</calculatedColumnFormula>");
+        Assert.AreEqual("Sales[[#This Row],[A]]*2", Cell(Root(result.OutputPath!, WorksheetUri(0)), "C2").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task TaintedDefinedNamesAreDeletedAndLocalNamesRenumbered()
+    {
+        string input = Path.Combine(testDirectory, "Names.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("First", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>Rate*2</f><v>4</v></c><c r="B1"><f>Total+1</f><v>2</v></c><c r="C1"><f>LocalRate</f><v>9</v></c><c r="D1"><f>Fine</f><v>1</v></c></row>""")
+            .Names(
+                """<definedName name="Rate">First!$A$1</definedName>""" +
+                """<definedName name="Total">Rate+1</definedName>""" +
+                """<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">First!$A$1</definedName>""" +
+                """<definedName name="LocalRate" localSheetId="1">Keep!$A$1</definedName>""" +
+                """<definedName name="Fine">Keep!$A$1</definedName>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(3, result.Changes!.RemovedDefinedNames);
+        Assert.AreEqual(2, result.Changes.FrozenFormulas);
+        XElement[] names = [.. Root(result.OutputPath!, WorkbookUri).Descendants(MainNamespace + "definedName")];
+        Assert.AreEqual("LocalRate,Fine", string.Join(',', names.Select(name => (string?)name.Attribute("name"))));
+        Assert.AreEqual("0", (string?)names[0].Attribute("localSheetId"));
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(1));
+        Assert.IsNull(Cell(sheet, "A1").Element(MainNamespace + "f"));
+        Assert.IsNull(Cell(sheet, "B1").Element(MainNamespace + "f"));
+        Assert.AreEqual("LocalRate", Cell(sheet, "C1").Element(MainNamespace + "f")!.Value);
+        Assert.AreEqual("Fine", Cell(sheet, "D1").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task ThreeDimensionalRangeIsFrozenOnlyWhenItSpansARemovedSheet()
+    {
+        string input = Path.Combine(testDirectory, "Span.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Sum", """<row r="1"><c r="A1"><f>SUM(Jan:Mar!A1)</f><v>6</v></c><c r="B1"><f>SUM(Mar:Apr!A1)</f><v>7</v></c></row>""")
+            .Sheet("Jan", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Feb", """<row r="1"><c r="A1"><v>2</v></c></row>""")
+            .Sheet("Mar", """<row r="1"><c r="A1"><v>3</v></c></row>""")
+            .Sheet("Apr", """<row r="1"><c r="A1"><v>4</v></c></row>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Sum", "Jan", "Mar", "Apr");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        Assert.IsNull(Cell(sheet, "A1").Element(MainNamespace + "f"));
+        Assert.AreEqual("SUM(Mar:Apr!A1)", Cell(sheet, "B1").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task ExternalLinksAreRemovedAndTheirFormulasFrozen()
+    {
+        string input = Path.Combine(testDirectory, "Linked.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>[1]Other!A1</f><v>7</v></c><c r="B1"><f>A1+1</f><v>8</v></c></row>""")
+            .ExternalLink()
+            .Names("""<definedName name="Outside">[1]Other!$A$1</definedName>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        SheetExtractionChanges changes = result.Changes!;
+        Assert.IsEmpty(changes.RemovedSheets);
+        Assert.AreEqual(1, changes.FrozenFormulas);
+        Assert.AreEqual(1, changes.RemovedDefinedNames);
+        Assert.AreEqual(1, changes.RemovedExternalLinks);
+        Assert.IsFalse(PartExists(result.OutputPath!, ExternalLinkUri));
+        XElement workbook = Root(result.OutputPath!, WorkbookUri);
+        Assert.IsNull(workbook.Element(MainNamespace + "externalReferences"));
+        Assert.IsNull(workbook.Element(MainNamespace + "definedNames"));
+        Assert.AreEqual("A1+1", Cell(Root(result.OutputPath!, WorksheetUri(0)), "B1").Element(MainNamespace + "f")!.Value);
+    }
+
+    [TestMethod]
+    public async Task UnusedPivotCachesAreRemovedAndUsedOnesKept()
+    {
+        string input = Path.Combine(testDirectory, "Pivot.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>2</v></c></row>""")
+            .SheetPart("Keep", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", PivotTable("KeptPivot", 1), "rIdPivot")
+            .SheetPart("Gone", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable2.xml", PivotTable("GonePivot", 2), "rIdPivot")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition1.xml", PivotCache("Keep"), "rIdCache1")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition2.xml", PivotCache("Gone"), "rIdCache2")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/><pivotCache cacheId="2" r:id="rIdCache2"/></pivotCaches>""")
+            .Save(input);
+        LinkPivotTables(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsTrue(PartExists(result.OutputPath!, "/xl/pivotCache/pivotCacheDefinition1.xml"));
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/pivotCache/pivotCacheDefinition2.xml"));
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/pivotCache/pivotCacheRecords2.xml"));
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/pivotTables/pivotTable2.xml"));
+        XElement[] caches = [.. Root(result.OutputPath!, WorkbookUri).Descendants(MainNamespace + "pivotCache")];
+        Assert.AreEqual("1", string.Join(',', caches.Select(cache => (string?)cache.Attribute("cacheId"))));
+    }
+
+    [TestMethod]
+    public async Task KeptPivotTableWhoseCacheReadsARemovedSheetFails()
+    {
+        string input = Path.Combine(testDirectory, "Pivot.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>2</v></c></row>""")
+            .SheetPart("Keep", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", PivotTable("KeptPivot", 1), "rIdPivot")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition1.xml", PivotCache("Gone"), "rIdCache1")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/></pivotCaches>""")
+            .Save(input);
+        LinkPivotTables(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "pivot table", "Keep");
+    }
+
+    [TestMethod]
+    [DataRow("""<c r="A1"><f>Gone!A1</f><v>5</v></c>""", true)]
+    [DataRow("""<c r="A1"><f>B1*2</f><v>5</v></c>""", false)]
+    public async Task DataTableIsFrozenOnlyWhenAnythingElseIs(string firstCell, bool frozen)
+    {
+        string input = Path.Combine(testDirectory, "DataTable.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                $"""<row r="1">{firstCell}<c r="B1"><v>2</v></c></row>""" +
+                """<row r="2"><c r="B2"><v>1</v></c><c r="C2"><f t="dataTable" ref="C2:C3" dt2D="0" dtr="0" r1="B1"/><v>5</v></c></row>""" +
+                """<row r="3"><c r="B3"><v>2</v></c><c r="C3"><v>5</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>5</v></c></row>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(frozen ? 2 : 0, result.Changes!.FrozenFormulas);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        Assert.AreEqual(frozen, Cell(sheet, "C2").Element(MainNamespace + "f") is null);
+        Assert.AreEqual("5", Cell(sheet, "C2").Element(MainNamespace + "v")!.Value);
+    }
+
+    [TestMethod]
+    public async Task DataTableIsFrozenWhenOnlyATableFormulaDefinitionGoes()
+    {
+        string input = Path.Combine(testDirectory, "DataTable.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row>""" +
+                """<row r="4"><c r="C4"><f t="dataTable" ref="C4:C5" dt2D="0" dtr="0" r1="A2"/><v>5</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Table(
+                "Keep",
+                $"""<table xmlns="{Main}" id="1" name="T" displayName="T" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="A"><calculatedColumnFormula>Gone!A1</calculatedColumnFormula></tableColumn></tableColumns></table>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(1, result.Changes.RemovedTableFormulaDefinitions);
+        Assert.IsNull(Cell(Root(result.OutputPath!, WorksheetUri(0)), "C4").Element(MainNamespace + "f"));
+    }
+
+    [TestMethod]
+    public async Task SheetDependentFunctionsFreezeCellsAndKeepTheNamesThatCallThem()
+    {
+        string input = Path.Combine(testDirectory, "SheetFunctions.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f>_xlfn.SHEET(B1)</f><v>1</v></c><c r="B1"><f>Colour</f><v>0</v></c><c r="C1"><f>_xlfn.SHEETS()</f><v>2</v></c><c r="D1"><f>D2+1</f><v>1</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Names("""<definedName name="Colour">GET.CELL(63,Keep!$A$1)</definedName>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(3, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(0, result.Changes.RemovedDefinedNames);
+        Assert.AreEqual(SheetExtractionEngine.IndirectWarning(3), result.Warnings.Single());
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        Assert.AreEqual("D2+1", Cell(sheet, "D1").Element(MainNamespace + "f")!.Value);
+        Assert.AreEqual("Colour", (string?)Root(result.OutputPath!, WorkbookUri).Descendants(MainNamespace + "definedName").Single().Attribute("name"));
+    }
+
+    [TestMethod]
+    public async Task IndirectInConditionalFormatsAndValidationsStaysWithAWarning()
+    {
+        string input = Path.Combine(testDirectory, "IndirectLocations.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><v>1</v></c></row>""",
+                """<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>INDIRECT("Keep!B1")&gt;1</formula></cfRule></conditionalFormatting>""" +
+                """<dataValidations count="1"><dataValidation type="whole" sqref="A1"><formula1>_xlfn.SHEETS()</formula1></dataValidation></dataValidations>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(0, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(SheetExtractionEngine.IndirectLocationWarning(2), result.Warnings.Single());
+        StringAssert.Contains(result.Warnings.Single(), SheetExtractionEngine.IndirectLocationWarningPhrase);
+        StringAssert.Contains(ReadPart(result.OutputPath!, WorksheetUri(0)), "INDIRECT(\"Keep!B1\")");
+    }
+
+    [TestMethod]
+    [DataRow("Data!$A$1:$A$3", WorkbookFailureKind.None)]
+    [DataRow("Gone!$A$1:$A$3", WorkbookFailureKind.UnsupportedWorkbookContent)]
+    public async Task ChartSeriesNamesAreReadAsExcelWritesThem(string valuesDefinition, WorkbookFailureKind expected)
+    {
+        // The c:f text desktop Excel 16 wrote for series that use the workbook-level names Cats
+        // and Vals and the sheet-level name LocalVals (plans/extract.md).
+        string input = Path.Combine(testDirectory, "ChartNames.xlsx");
+        string chart = $"""<c:chartSpace xmlns:c="{Chart}"><c:chart><c:plotArea><c:barChart><c:ser><c:cat><c:numRef><c:f>[0]!Cats</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>[0]!Vals</c:f></c:numRef></c:val></c:ser><c:ser><c:val><c:numRef><c:f>Data!LocalVals</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>""";
+        new ExtractTestWorkbook()
+            .Sheet("Data", """<row r="1"><c r="A1"><v>1</v></c></row>""", """<drawing r:id="rIdDrawing"/>""")
+            .Sheet("Gone", string.Empty)
+            .Names(
+                """<definedName name="Cats">Data!$C$1:$C$3</definedName>""" +
+                """<definedName name="LocalVals" localSheetId="0">Data!$B$1:$B$3</definedName>""" +
+                """<definedName name="Vals" localSheetId="0">Data!$D$1:$D$3</definedName>""" +
+                $"""<definedName name="Vals">{valuesDefinition}</definedName>""")
+            .SheetPart(
+                "Data",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing1.xml",
+                $"""<xdr:wsDr xmlns:xdr="{Xdr}"/>""",
+                "rIdDrawing",
+                new PartSpec(null, ChartRelationship, ChartContentType, "/xl/charts/chart1.xml", chart, "rId1", null))
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Data");
+
+        // [0]!Vals is the workbook-level Vals, even on a sheet with a Vals of its own.
+        Assert.AreEqual(expected, result.FailureKind, result.ErrorMessage);
+        if (expected != WorkbookFailureKind.None)
+        {
+            StringAssert.Contains(result.ErrorMessage, "[0]!Vals");
+        }
+    }
+
+    [TestMethod]
+    [DataRow("[Book1.xlsx]Keep!PivotTable1", WorkbookFailureKind.None)]
+    [DataRow("[Renamed.xlsx]'Keep!x'!PivotTable1", WorkbookFailureKind.None)]
+    [DataRow("[Book1.xlsx]'Gone ''x'''!PivotTable1", WorkbookFailureKind.UnsupportedWorkbookContent)]
+    [DataRow("[1]Keep!PivotTable1", WorkbookFailureKind.UnsupportedWorkbookContent)]
+    [DataRow("PivotTable1", WorkbookFailureKind.UnsupportedWorkbookContent)]
+    public async Task PivotChartSourceIsReadAsBookSheetAndPivotTable(string source, WorkbookFailureKind expected)
+    {
+        string input = Path.Combine(testDirectory, "PivotChart.xlsx");
+        string chart = $"""<c:chartSpace xmlns:c="{Chart}"><c:pivotSource><c:name>{Escape(source)}</c:name><c:fmtId val="0"/></c:pivotSource><c:chart/></c:chartSpace>""";
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<drawing r:id="rIdDrawing"/>""")
+            .Sheet("Keep!x", string.Empty)
+            .Sheet("Gone 'x'", string.Empty)
+            .SheetPart(
+                "Keep",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing1.xml",
+                $"""<xdr:wsDr xmlns:xdr="{Xdr}"/>""",
+                "rIdDrawing",
+                new PartSpec(null, ChartRelationship, ChartContentType, "/xl/charts/chart1.xml", chart, "rId1", null))
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep", "Keep!x");
+
+        Assert.AreEqual(expected, result.FailureKind, result.ErrorMessage);
+        if (expected != WorkbookFailureKind.None)
+        {
+            StringAssert.Contains(result.ErrorMessage, "pivot chart");
+        }
+    }
+
+    [TestMethod]
+    public async Task ThumbnailAndWebPublishEntriesAreDropped()
+    {
+        string input = Path.Combine(testDirectory, "Published.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .WorkbookXml(afterNames: """<webPublishing codePage="1252"/><webPublishObjects count="1"><webPublishObject id="1" divId="Gone_1" sourceObject="Gone!A1:B2" destinationFile="C:\Web\Gone.htm"/></webPublishObjects>""")
+            .Save(input);
+        AddPackagePart(input, "/docProps/thumbnail.jpeg", "image/jpeg", ThumbnailRelationship, [0xFF, 0xD8, 0xFF]);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsFalse(PartExists(result.OutputPath!, "/docProps/thumbnail.jpeg"));
+        XElement workbook = Root(result.OutputPath!, WorkbookUri);
+        Assert.IsNull(workbook.Element(MainNamespace + "webPublishObjects"));
+        Assert.IsNotNull(workbook.Element(MainNamespace + "webPublishing"));
+    }
+
+    [TestMethod]
+    [DataRow("/xl/model/item.data", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData")]
+    [DataRow("/xl/customData/item1.data", "http://schemas.microsoft.com/office/2007/relationships/powerPivotData")]
+    public async Task DataModelFailsTheFile(string uri, string relationshipType)
+    {
+        string input = Path.Combine(testDirectory, "Model.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty)
+            .WorkbookPart(relationshipType, "application/vnd.openxmlformats-officedocument.model+data", uri, "<model/>", "rIdModel")
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "data model", "Keep");
+    }
+
+    [TestMethod]
+    [DataRow("/")]
+    [DataRow("../../..")]
+    [DataRow("http://example.com/x.xml")]
+    public async Task UnresolvableRelationshipTargetIsAnInvalidWorkbook(string target)
+    {
+        string input = Path.Combine(testDirectory, "Target.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).Sheet("Gone", string.Empty).Save(input);
+        using (System.IO.Compression.ZipArchive archive = System.IO.Compression.ZipFile.Open(input, System.IO.Compression.ZipArchiveMode.Update))
+        {
+            System.IO.Compression.ZipArchiveEntry entry = archive.CreateEntry("xl/worksheets/_rels/sheet1.xml.rels");
+            using StreamWriter writer = new(entry.Open());
+            writer.Write($"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{DrawingRelationship}" Target="{target}"/></Relationships>""");
+        }
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.InvalidWorkbook, result.FailureKind, result.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task ActiveTabMovesToAKeptVisibleSheet()
+    {
+        string input = Path.Combine(testDirectory, "Views.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Hidden", string.Empty, state: "hidden")
+            .Sheet("Gone", string.Empty)
+            .Sheet("Keep", string.Empty)
+            .WorkbookXml(before: """<bookViews><workbookView activeTab="1" firstSheet="1"/></bookViews>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Hidden", "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        XElement view = Root(result.OutputPath!, WorkbookUri).Descendants(MainNamespace + "workbookView").Single();
+        Assert.AreEqual("1", (string?)view.Attribute("activeTab"));
+        Assert.AreEqual("1", (string?)view.Attribute("firstSheet"));
+    }
+
+    [TestMethod]
+    [DataRow("""<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>Gone!A1&gt;1</formula></cfRule></conditionalFormatting>""", "conditional format")]
+    [DataRow("""<conditionalFormatting sqref="A1"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="num" val="Gone!$A$1"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting>""", "conditional format")]
+    [DataRow("""<dataValidations count="1"><dataValidation type="list" sqref="A1"><formula1>Gone!$A$1:$A$3</formula1></dataValidation></dataValidations>""", "data validation")]
+    [DataRow("""<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}"><x14:dataValidations count="1"><x14:dataValidation type="list"><x14:formula1><xm:f>Gone!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>A1</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>""", "data validation")]
+    [DataRow("""<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"><x14:sparklineGroups><x14:sparklineGroup><x14:sparklines><x14:sparkline><xm:f>Gone!A1:D1</xm:f><xm:sqref>B1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>""", "sparkline")]
+    [DataRow("""<mc:AlternateContent><mc:Choice Requires="x14"><controls><control shapeId="1025" r:id="rId9" name="List"><controlPr linkedCell="Gone!A1"/></control></controls></mc:Choice></mc:AlternateContent>""", "form control")]
+    [DataRow("""<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>Gone!A1&gt;"</formula></cfRule></conditionalFormatting>""", "conditional format")]
+    public async Task TaintedWorksheetLocationFailsTheFile(string after, string description)
+    {
+        string input = Path.Combine(testDirectory, "Location.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><v>1</v></c></row>""", after)
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, description, "Keep");
+    }
+
+    [TestMethod]
+    public async Task ChartThatReadsARemovedSheetFailsTheFile()
+    {
+        string input = Path.Combine(testDirectory, "Chart.xlsx");
+        string chart = $"""<c:chartSpace xmlns:c="{Chart}"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:f>Gone!$A$1:$A$3</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>""";
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<drawing r:id="rIdDrawing"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing1.xml",
+                $"""<xdr:wsDr xmlns:xdr="{Xdr}"/>""",
+                "rIdDrawing",
+                new PartSpec(null, ChartRelationship, ChartContentType, "/xl/charts/chart1.xml", chart, "rId1", null))
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "chart", "Keep");
+    }
+
+    [TestMethod]
+    public async Task ShapeTextLinkToARemovedSheetFailsTheFile()
+    {
+        string input = Path.Combine(testDirectory, "Shape.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<drawing r:id="rIdDrawing"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing1.xml",
+                $"""<xdr:wsDr xmlns:xdr="{Xdr}"><xdr:twoCellAnchor><xdr:sp macro="" textlink="Gone!$A$1"/></xdr:twoCellAnchor></xdr:wsDr>""",
+                "rIdDrawing")
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "shape text link", "Keep");
+    }
+    [TestMethod]
+    public async Task LinkedPicturesOfARemovedSheetFailTheFile()
+    {
+        string camera = Path.Combine(testDirectory, "Camera.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<drawing r:id="rIdDrawing"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing1.xml",
+                $$"""<xdr:wsDr xmlns:xdr="{{Xdr}}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1"><a:extLst><a:ext uri="{84589F7E-364E-4C9E-8A38-B11213B215E9}"><a14:cameraTool xmlns:a14="{{A14}}" cellRange="Gone!$A$1:$B$2" spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr></xdr:nvPicPr></xdr:pic></xdr:twoCellAnchor></xdr:wsDr>""",
+                "rIdDrawing")
+            .Save(camera);
+        string vml = Path.Combine(testDirectory, "PictureVml.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<legacyDrawing r:id="rIdVml"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                RelationshipNamespace + "/vmlDrawing",
+                "application/vnd.openxmlformats-officedocument.vmlDrawing",
+                "/xl/drawings/vmlDrawing1.vml",
+                """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape><x:ClientData ObjectType="Pict"><x:FmlaPict>Gone!$A$1:$B$2</x:FmlaPict></x:ClientData></v:shape></xml>""",
+                "rIdVml")
+            .Save(vml);
+
+        await AssertFailsWithoutOutput(camera, WorkbookFailureKind.UnsupportedWorkbookContent, "linked picture", "Keep");
+        await AssertFailsWithoutOutput(vml, WorkbookFailureKind.UnsupportedWorkbookContent, "linked picture", "Keep");
+    }
+
+    [TestMethod]
+    public async Task FormControlLinksInControlPropertiesAndVmlFailTheFile()
+    {
+        string controls = Path.Combine(testDirectory, "Controls.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty)
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                RelationshipNamespace + "/ctrlProp",
+                "application/vnd.ms-excel.controlproperties+xml",
+                "/xl/ctrlProps/ctrlProp1.xml",
+                $"""<formControlPr xmlns="{X14}" objectType="Drop" fmlaRange="Gone!$A$1:$A$3"/>""",
+                "rIdControl")
+            .Save(controls);
+        string vml = Path.Combine(testDirectory, "Vml.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty, """<legacyDrawing r:id="rIdVml"/>""")
+            .Sheet("Gone", string.Empty)
+            .SheetPart(
+                "Keep",
+                RelationshipNamespace + "/vmlDrawing",
+                "application/vnd.openxmlformats-officedocument.vmlDrawing",
+                "/xl/drawings/vmlDrawing1.vml",
+                """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape><x:ClientData ObjectType="Checkbox"><x:FmlaLink>Gone!$B$2</x:FmlaLink></x:ClientData></v:shape></xml>""",
+                "rIdVml")
+            .Save(vml);
+
+        await AssertFailsWithoutOutput(controls, WorkbookFailureKind.UnsupportedWorkbookContent, "form control", "Keep");
+        await AssertFailsWithoutOutput(vml, WorkbookFailureKind.UnsupportedWorkbookContent, "form control", "Keep");
+    }
+
+    [TestMethod]
+    public async Task SlicerCacheFailsTheFile()
+    {
+        string input = Path.Combine(testDirectory, "Slicer.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", string.Empty)
+            .WorkbookPart(
+                "http://schemas.microsoft.com/office/2007/relationships/slicerCache",
+                "application/vnd.ms-excel.slicerCache+xml",
+                "/xl/slicerCaches/slicerCache1.xml",
+                $"""<slicerCacheDefinition xmlns="{X14}" name="Slicer_A" sourceName="A"/>""",
+                "rIdSlicer")
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "slicers", "Keep");
+    }
+
+    [TestMethod]
+    public async Task NamingAChartSheetFailsTheFile()
+    {
+        string input = Path.Combine(testDirectory, "ChartSheet.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).ChartSheet("Graph").Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "chart sheet", "Keep", "Graph");
+    }
+
+    [TestMethod]
+    public async Task UnnamedChartSheetIsRemoved()
+    {
+        string input = Path.Combine(testDirectory, "ChartSheet.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).ChartSheet("Graph").Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/chartsheets/sheet2.xml"));
+    }
+
+    [TestMethod]
+    public async Task MissingSheetNamesFailListingEveryOne()
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).Save(input);
+
+        SheetExtractionFileResult result = await AssertFailsWithoutOutput(input, WorkbookFailureKind.InvalidInput, "'Nope', 'Gone'", "Keep", "Nope", "Gone");
+
+        Assert.AreEqual("The workbook has no sheet named 'Nope', 'Gone'.", result.ErrorMessage);
+    }
+
+    [TestMethod]
+    public async Task KeepingOnlyHiddenSheetsFails()
+    {
+        string input = Path.Combine(testDirectory, "Hidden.xlsx");
+        new ExtractTestWorkbook().Sheet("Visible", string.Empty).Sheet("Hidden", string.Empty, state: "veryHidden").Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.InvalidInput, "hidden", "Hidden");
+    }
+
+    [TestMethod]
+    public async Task FormulaToFreezeWithoutCachedValueFails()
+    {
+        string input = Path.Combine(testDirectory, "Uncalculated.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><f>Gone!A1</f><v></v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        SheetExtractionFileResult result = await AssertFailsWithoutOutput(input, WorkbookFailureKind.MissingCachedValue, "'B1'", "Keep");
+
+        StringAssert.StartsWith(result.ErrorMessage, "Worksheet 'Keep', cell 'B1' has a formula but no cached value.");
+    }
+
+    [TestMethod]
+    public async Task EmptyTextResultIsAValidValueToFreeze()
+    {
+        string input = Path.Combine(testDirectory, "Text.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1" t="str"><f>Gone!A1&amp;""</f><v></v></c></row>""")
+            .Sheet("Gone", string.Empty)
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+    }
+
+    [TestMethod]
+    public async Task ReportsIndirectHyperlinkMacroAndManualCalculationWarnings()
+    {
+        string input = Path.Combine(testDirectory, "Warnings.xlsm");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f>INDIRECT("Keep!B1")</f><v>1</v></c><c r="B1"><f>indirect(A2)+1</f><v>2</v></c></row>""",
+                """<hyperlinks><hyperlink ref="C1" location="'Gone'!A1" display="go"/><hyperlink ref="C2" location="Keep!A1" display="stay"/></hyperlinks>""")
+            .Sheet("Gone", string.Empty)
+            .WorkbookXml(afterNames: """<calcPr calcId="191029" calcMode="manual"/>""")
+            .Macros()
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(2, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(
+            string.Join(
+                '\n',
+                CachedFormulaValue.ManualCalculationWarning,
+                "2 formulas were replaced by their saved values because they call INDIRECT, whose target cannot be checked.",
+                "1 hyperlinks point to removed sheets and no longer lead anywhere.",
+                "The workbook has a VBA project, which was kept unchanged; macros that refer to removed sheets will fail."),
+            string.Join('\n', result.Warnings));
+        Assert.IsTrue(PartExists(result.OutputPath!, "/xl/vbaProject.bin"));
+        StringAssert.Contains(ReadPart(result.OutputPath!, WorksheetUri(0)), "location=\"'Gone'!A1\"");
+    }
+
+    [TestMethod]
+    public async Task EveryWorkbookOfTheBatchIsProcessed()
+    {
+        string first = Path.Combine(testDirectory, "First.xlsx");
+        string second = Path.Combine(testDirectory, "Second.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).Sheet("Gone", string.Empty).Save(first);
+        new ExtractTestWorkbook().Sheet("Other", string.Empty).Save(second);
+
+        SheetExtractionBatchResult batch = await SheetExtractionEngine.ExtractAsync(
+            new SheetExtractionRequest([first, second], outputDirectory, ["Keep"]));
+
+        Assert.AreEqual(1, batch.SucceededCount);
+        Assert.AreEqual(WorkbookFailureKind.InvalidInput, batch.Files[1].FailureKind);
+    }
+
+    [TestMethod]
+    [DataRow(new string[] { }, "At least one sheet")]
+    [DataRow(new string[] { "Keep", " " }, "blank")]
+    [DataRow(new string[] { "Keep", "KEEP" }, "Sheet 'KEEP' was named more than once.")]
+    public void RequestRejectsInvalidSheetLists(string[] sheets, string message)
+    {
+        ArgumentException exception = Assert.ThrowsExactly<ArgumentException>(
+            () => new SheetExtractionRequest(["Book.xlsx"], outputDirectory, sheets));
+
+        StringAssert.Contains(exception.Message, message);
+    }
+
+    [TestMethod]
+    public async Task PreCanceledRequestPublishesNothing()
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", string.Empty).Save(input);
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => SheetExtractionEngine.ExtractAsync(
+            new SheetExtractionRequest([input], outputDirectory, ["Keep"]),
+            cancellationToken: cancellation.Token));
+
+        Assert.IsFalse(Directory.Exists(outputDirectory));
+    }
+
+    [TestMethod]
+    public async Task CancellationKeepsFilesPublishedBeforeItAndLeavesNoStagingFiles()
+    {
+        string first = Path.Combine(testDirectory, "First.xlsx");
+        string second = Path.Combine(testDirectory, "Second.xlsx");
+        new ExtractTestWorkbook().Sheet("Keep", """<row r="1"><c r="A1"><f>Gone!A1</f><v>1</v></c></row>""").Sheet("Gone", string.Empty).Save(first);
+        new ExtractTestWorkbook().Sheet("Keep", """<row r="1"><c r="A1"><f>Gone!A1</f><v>1</v></c></row>""").Sheet("Gone", string.Empty).Save(second);
+        byte[] secondBefore = await File.ReadAllBytesAsync(second);
+        using CancellationTokenSource cancellation = new();
+        InlineProgress progress = new(update =>
+        {
+            if (update.InputPath == second && update.Stage == WorkbookStage.ProcessingWorksheet)
+            {
+                cancellation.Cancel();
+            }
+        });
+
+        SheetExtractionCanceledException canceled = await Assert.ThrowsExactlyAsync<SheetExtractionCanceledException>(
+            () => SheetExtractionEngine.ExtractAsync(
+                new SheetExtractionRequest([first, second], outputDirectory, ["Keep"]),
+                progress,
+                cancellation.Token));
+
+        Assert.AreEqual(first, canceled.CompletedResult.Files.Single().InputPath);
+        Assert.IsTrue(canceled.CompletedResult.Files.Single().Succeeded);
+        CollectionAssert.AreEqual(secondBefore, await File.ReadAllBytesAsync(second));
+        Assert.AreEqual("First_시트추출.xlsx", Path.GetFileName(Directory.EnumerateFiles(outputDirectory).Single()));
+    }
+
+    private static XElement Root(string path, string uri) => XDocument.Parse(ReadPart(path, uri)).Root!;
+
+    private static XElement Cell(XElement worksheet, string reference) =>
+        worksheet.Descendants(MainNamespace + "c").Single(cell => (string?)cell.Attribute("r") == reference);
+
+    private async Task<SheetExtractionFileResult> ExtractSingle(string input, params string[] sheets)
+    {
+        SheetExtractionBatchResult batch = await SheetExtractionEngine.ExtractAsync(
+            new SheetExtractionRequest([input], outputDirectory, sheets));
+        return batch.Files.Single();
+    }
+
+    private async Task<SheetExtractionFileResult> AssertFailsWithoutOutput(
+        string input,
+        WorkbookFailureKind kind,
+        string messagePart,
+        params string[] sheets)
+    {
+        SheetExtractionFileResult result = await ExtractSingle(input, sheets);
+
+        Assert.AreEqual(kind, result.FailureKind, result.ErrorMessage);
+        StringAssert.Contains(result.ErrorMessage, messagePart);
+        Assert.IsNull(result.Changes);
+        Assert.IsNull(result.OutputPath);
+        Assert.IsFalse(Directory.EnumerateFileSystemEntries(outputDirectory).Any());
+        return result;
+    }
+
+    private sealed class InlineProgress(Action<WorkbookProgress> report) : IProgress<WorkbookProgress>
+    {
+        public void Report(WorkbookProgress value) => report(value);
+    }
+}
