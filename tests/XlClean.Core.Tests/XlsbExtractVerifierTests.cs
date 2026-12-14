@@ -402,6 +402,32 @@ public sealed class XlsbExtractVerifierTests
     }
 
     [TestMethod]
+    public void ChartSpanOverARemovedMiddleSheetFailsEvenWithBothEndsKept()
+    {
+        string[] sheets = ["Summary", "Calc", "Last"];
+        (string source, string output, SheetExtractionChanges changes) = Extract(sheets);
+
+        // The same chart series in both files, so the part is unchanged: by the output's sheets
+        // Calc:Last is two neighbours, but in the source it covered Middle.
+        foreach (string path in new[] { source, output })
+        {
+            using System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            System.IO.Packaging.PackagePart chart = package.GetPart(new Uri("/xl/charts/chart1.xml", UriKind.Relative));
+            string xml;
+            using (StreamReader reader = new(chart.GetStream(FileMode.Open, FileAccess.Read)))
+            {
+                xml = reader.ReadToEnd();
+            }
+
+            StringAssert.Contains(xml, "<c:f>Calc!$A$1:$A$5</c:f>");
+            using StreamWriter writer = new(chart.GetStream(FileMode.Create, FileAccess.Write));
+            writer.Write(xml.Replace("<c:f>Calc!$A$1:$A$5</c:f>", "<c:f>Calc:Last!$A$1:$A$5</c:f>", StringComparison.Ordinal));
+        }
+
+        AssertFails(source, output, changes, "spans sheets of the source that the output does not have");
+    }
+
+    [TestMethod]
     public void RelationshipKeptAfterItsTargetWasRemovedFails()
     {
         // The thumbnail part may go, but then its relationship must go with it.
