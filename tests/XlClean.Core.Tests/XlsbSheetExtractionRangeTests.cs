@@ -114,6 +114,29 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    public async Task AOneInputDataTableIgnoresItsSecondInput()
+    {
+        // B3:C6 is a one-input table (fTable2 clear). Its unused second input is set to T20,
+        // outside B2:G6, which [MS-XLSB] says readers must ignore.
+        string input = Copy(Range + ".xlsb", testDirectory);
+        Edit(input, SheetUri(input, "What"), records =>
+        {
+            int at = records.FindIndex(record => record.Type == XlsbExtractRecords.DataTable && (record.Data[32] & 0x02) == 0);
+            byte[] data = (byte[])records[at].Data.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(24), 19);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28), 19);
+            records[at] = new Biff12Record(records[at].Type, data);
+            return records;
+        });
+
+        SheetExtractionFileResult result = await Extract(input, ["What"], ("What", "B2:G6"));
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(0, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(2, Records(result.OutputPath!, SheetUri(result.OutputPath!, "What")).Count(record => record.Type == XlsbExtractRecords.DataTable));
+    }
+
+    [TestMethod]
     public async Task ADataTableWhoseHeaderRowIsOutsideFreezesEveryDataTable()
     {
         string input = Copy(Range + ".xlsb", testDirectory);

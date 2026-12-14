@@ -307,25 +307,21 @@ internal static class XlsbKeptRange
     /// <summary>
     /// Gets a value indicating whether a data table lies inside the range, by the rule of
     /// <see cref="OpenXmlKeptRange.DataTableInside(CellArea, IEnumerable{CellArea}, CellArea)"/>.
-    /// BrtTable (2.4.810): rfx (16), the result cells; rwInpRw, colInpRw (4 each), the row input,
-    /// or the only input of a one-input table; rwInpCol, colInpCol, the column input of a
-    /// two-input table; flags, where bit 1 marks a two-input table (Excel 16 writes 0x10 for a
-    /// column-input table, 0x11 for a row-input table, and 0x03 for a two-input table, whose
-    /// .xlsx forms carry <c>dt2D</c> and <c>dtr</c> to match). The second input counts as well
-    /// whenever it is not A1, which only freezes more if the flag were misread.
+    /// BrtTable (2.4.810): rfx (16), the result cells; rwInput1, colInput1 (4 each), the row input,
+    /// or the only input of a one-input table; rwInput2, colInput2, the column input of a
+    /// two-input table; flags, where bit 1 (fTable2) marks a two-input table (Excel 16 writes 0x10
+    /// for a column-input table, 0x11 for a row-input table, and 0x03 for a two-input table, whose
+    /// .xlsx forms carry <c>dt2D</c> and <c>dtr</c> to match). The second input "MUST be ignored"
+    /// when fTable2 is 0, so only a two-input table counts it.
     /// </summary>
     public static bool DataTableInside(Biff12Record table, CellArea range)
     {
         ArgumentNullException.ThrowIfNull(range);
         table.RequireLength(33);
-        uint firstRow = table.ReadUInt32(16);
-        uint firstColumn = table.ReadUInt32(20);
-        uint secondRow = table.ReadUInt32(24);
-        uint secondColumn = table.ReadUInt32(28);
-        List<(uint Row, uint Column)> inputs = [(firstRow, firstColumn)];
-        if ((table.Data[32] & 0x02) != 0 || secondRow != 0 || secondColumn != 0)
+        List<(uint Row, uint Column)> inputs = [(table.ReadUInt32(16), table.ReadUInt32(20))];
+        if ((table.Data[32] & 0x02) != 0)
         {
-            inputs.Add((secondRow, secondColumn));
+            inputs.Add((table.ReadUInt32(24), table.ReadUInt32(28)));
         }
 
         // An input past the sheet is never inside.

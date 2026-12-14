@@ -245,8 +245,8 @@ the code. All of them freeze or fail more, never less.
   result cells inside, besides the result range and both input cells: a data
   table whose substituted formulas or values were deleted would recalculate
   from blanks (`DataTableInside` in `OpenXmlKeptRange` and `XlsbKeptRange`).
-  `.xlsb` also requires a second input cell that is not `A1` even when the
-  flags mark a one-input table.
+  `.xlsb` reads the second input only when `fTable2` marks a two-input
+  table, since [MS-XLSB] says readers must ignore it otherwise.
 - **Drawings**: a `oneCellAnchor` or `absoluteAnchor` fails the file, because
   its extent is in EMUs that depend on column widths and row heights. Only a
   `twoCellAnchor` is placed. A legacy drawing shape without `x:ClientData`
