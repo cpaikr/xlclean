@@ -1,7 +1,7 @@
 ---
 name: xlclean
 disable-model-invocation: true
-description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values; remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles); or keep only named sheets for sharing, freezing the formulas that read the removed ones. Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
+description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values; remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles); or keep only named sheets, or one cell range of a sheet, for sharing, freezing the formulas that read what was removed. Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
 ---
 
 # xlclean
@@ -39,6 +39,7 @@ or a failure to start.
 | Both | `values`, then `styles` on the `values` output |
 | A copy with only some sheets, formulas among them kept | `extract` |
 | Only some sheets, all as values | `extract`, then `values` on the `extract` output |
+| Only one block of a sheet (a report area, a print range) | `extract --range <sheet>!<area>` |
 
 ## Constraints that change the answer
 
@@ -74,6 +75,17 @@ or a failure to start.
   settings, unused styles, or pivot caches of external data, OLAP cubes,
   consolidations, or scenarios, so do not promise a copy free of every trace
   of the removed sheets.
+- **`--range` deletes the rest of the sheet and freezes more.** Use it when
+  the request names cells or a block, not a whole sheet; one rectangle per
+  sheet, written `Sheet!A1:F200`, `Sheet!A:C`, or `Sheet!1:10` without `$`.
+  Kept cells stay at their addresses (nothing moves to `A1`). Any formula
+  that may read a deleted cell becomes its saved value, including whole-column
+  references the range does not fully cover and every `OFFSET` while a range
+  is set; names that read outside or hold relative references to the sheet
+  are deleted. Tables, pivot tables, charts, pictures, comments, controls, and
+  merged cells that lie outside or cross the range are not removed: the file
+  fails instead. Do not widen the range on your own; widening changes what is
+  shared.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
@@ -116,6 +128,10 @@ Read each file's `changes` before reporting success:
   controls whose macros went with the project; they
   also flag a removed project, a custom ribbon whose macro buttons no longer
   work, and a project kept with `--keep-vba` that was not checked.
+  With `--range`, `keptRanges` lists each limited sheet and its range as
+  stored (`A:C` reads `A1:C1048576`) and `removedCells` counts the cells
+  deleted; both are `[]` and `0` without a range. A higher `frozenFormulas`
+  than a whole-sheet run is expected: those formulas read deleted cells.
 
 ## Finish the task
 
@@ -128,4 +144,5 @@ status stand for current values when a staleness warning was returned. For
 `styles`, pass on a macro warning: a macro that applies a removed style by
 name will no longer find it. For `extract`, name the kept and removed sheets
 and the frozen-formula count, and say that frozen values are only as current
-as the last save.
+as the last save. With `--range`, name each kept range and the deleted-cell
+count, and say the cells kept their addresses.

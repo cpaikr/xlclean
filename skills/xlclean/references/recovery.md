@@ -81,6 +81,26 @@ repoint the item in Excel and rerun, or use `values` when a copy with no
 formulas is acceptable (it keeps every sheet). Offer these; do not edit the
 workbook yourself.
 
+With `--range`, the message also names an item and its cells on a limited
+sheet:
+
+- "crosses the edge of its kept range" or "is not fully inside its kept
+  range": a merged cell, hyperlink, conditional format, or validation across
+  the edge, or a table, pivot table, chart, picture, comment, control, filter,
+  sparkline, or scenario outside or across it. Offer a range that covers the
+  item, or deleting or moving the item in Excel before a rerun.
+- "reads ... a cell outside a kept range": a conditional format, validation,
+  chart, sparkline, linked picture, control, or pivot cache source reads
+  deleted cells. Offer a wider range, or repointing or deleting the item.
+- "does not keep within a range", "cannot place within its kept range", "not
+  placed on its cells", or a drawing anchored without cells
+  (`oneCellAnchor`, `absoluteAnchor`): content the tool cannot position on the
+  grid. Offer running without `--range` for
+  that sheet, or removing the content in Excel.
+
+A wider range or a removed item changes what is shared, so let the user
+choose; do not pick a range yourself.
+
 ## `file-access`
 
 The workbook could not be read or the output could not be written. Most
