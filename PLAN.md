@@ -79,8 +79,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   matches every archive, `SHA256SUMS.txt`, and executable;
   `xlclean upgrade --check` from the installed release reported it current, and
   the GUI's startup cleanup removed a set-aside executable.
-- [ ] Verify a real upgrade from 4.2.0, CLI and GUI, when the next release is
-  published.
+- [x] Verify a real CLI upgrade from 4.2.0 (2026-12-14, to 4.3.0).
+- [ ] Verify a real GUI upgrade from 4.2.0.
 - [x] Design `xlclean extract`: keep named worksheets, freeze formulas that
   read the removed ones ([plans/extract.md](plans/extract.md), 2026-12-14).
 - [x] `xlclean extract` for `.xlsx`/`.xlsm`: reference scanner, taint model,
@@ -93,7 +93,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `--keep-vba` (owner decision, 2026-12-14; [plans/extract.md](plans/extract.md)),
   and then freezes kept cell formulas that call functions of the removed
   project.
-- [ ] Release `extract` (Core and CLI); add it to the GUI.
+- [x] Release 4.3.0 with `extract` in Core and the CLI (2026-12-14).
+- [ ] Add `extract` to the GUI.
 
 ## Product constraints
 
@@ -241,7 +242,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `THIRD-PARTY-NOTICES.txt`. The released `XlClean.exe` reports
   `4.1.0+226c4d8` and opened the new window ("xlclean - Excel 정리 도구").
   The CLI install was not repeated; the CLI is unchanged since 4.0.1.
-- `xlclean extract` (2026-12-14, branch `feat/extract-sheets`, not released):
+- `xlclean extract` (2026-12-14, branch `feat/extract-sheets`, before the
+  4.3.0 release):
   586 tests pass (Core 414, CLI 91, App and Update 81). After the second
   `.xlsb` review (shared ranges keyed by the cell their record follows,
   `FRTHeader` flags, empty names, web-publish items, custom views, the
@@ -271,8 +273,9 @@ files, without modifying source workbooks or overwriting earlier outputs.
   real VBA project, XLM macro and dialog sheets, `BrtSupSame` and `BrtSupAddin`
   links, several external workbooks in one file, totals-row formula removal in
   `.xlsb`, and real-world samples.
-- `extract` VBA removal (2026-12-14, branch `feat/extract-drop-vba`, not
-  released): 693 tests pass (Core 512, CLI 100, App 41, Update 40). No real
+- `extract` VBA removal (2026-12-14, branch `feat/extract-drop-vba`, before
+  the 4.3.0 release): 693 tests pass (Core 512, CLI 100, App 41, Update 40).
+  No real
   VBA project could be made on this machine: form controls and dialog sheets
   do not create one, ActiveX insertion is blocked, and the VBA object model
   is not trusted and was not scripted. The Excel round trip therefore used
@@ -295,6 +298,17 @@ files, without modifying source workbooks or overwriting earlier outputs.
   as a name token, the arguments, and PtgFuncVar 0x00FF. The real function
   values of a working project were not seen; the fixture's cached values are
   `#NAME?`.
+- `xlclean` 4.3.0 (released 2026-12-14): the release workflow passed version
+  resolution, the Windows and Linux certification jobs, and publication, and
+  the release is the latest. All three archives matched `SHA256SUMS.txt`. A
+  4.2.0 CLI unpacked from its release archive into a scratch folder reported
+  the update with `xlclean upgrade --check`, replaced itself with
+  `xlclean upgrade`, and then reported `xlclean 4.3.0`; the set-aside
+  `.xlclean-old-*` executable and the lock file remained as documented. The
+  upgraded executable extracted two sheets from the `ExtractMain.xlsb`
+  fixture and reported `command: "extract"` with the `changes` fields. Not
+  exercised: the GUI archive and GUI upgrade, the README install commands,
+  and the Linux archive outside CI.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.

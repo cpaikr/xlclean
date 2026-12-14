@@ -1,7 +1,7 @@
 # xlclean extract: keep some sheets, freeze what they read from the rest
 
 Status: built for `.xlsx`, `.xlsm`, and `.xlsb` in Core and CLI and checked
-by Excel round trips; not released (2026-12-14). The GUI follows later.
+by Excel round trips; released in 4.3.0 (2026-12-14). The GUI follows later.
 [PLAN.md](../PLAN.md) owns current state; this document owns the design.
 
 ## Goal
