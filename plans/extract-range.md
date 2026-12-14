@@ -268,7 +268,10 @@ the code. All of them freeze or fail more, never less.
   control, OLE object, package, and the placed tables, pivot tables,
   comments, threaded comments, drawings, and legacy drawings).
   `mc:AlternateContent` passes only when every branch holds `controls` or
-  `oleObjects`, whose anchors must then be inside. `smartTags`,
+  `oleObjects`, whose anchors must then be inside. A control or OLE object
+  without an anchor in any of its forms needs its own legacy drawing shape
+  (`_x0000_s` and its `shapeId`) inside; another shape does not place it.
+  `smartTags`,
   `webPublishItems`, `dataConsolidate`, and any other unclassified child or
   `extLst` entry fail the file. A row or cell without an `r` attribute fails
   rather than be placed by order, and so does any child of `sheetData` that

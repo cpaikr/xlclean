@@ -399,6 +399,53 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("_x0000_s1025", true, "", DisplayName = "its own shape inside")]
+    [DataRow("_x0000_s1026", false, "control or OLE object (shape 1025) with neither", DisplayName = "only another shape inside")]
+    [DataRow("", false, "control or OLE object (shape 1025) with neither", DisplayName = "no legacy drawing")]
+    public async Task AControlWithoutAnAnchorMustHaveItsOwnShapeInside(string shape, bool succeeds, string messagePart)
+    {
+        // Excel 2007 controls have no anchor; their legacy drawing shape, _x0000_s1025 for
+        // shapeId 1025, places them.
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        ExtractTestWorkbook workbook = new ExtractTestWorkbook()
+            .Sheet("Data", Grid(), (shape.Length > 0 ? """<legacyDrawing r:id="rIdVml"/>""" : string.Empty) + """<controls><control shapeId="1025" name="Box"/></controls>""");
+        if (shape.Length > 0)
+        {
+            workbook.SheetPart(
+                "Data",
+                VmlRelationship,
+                VmlContentType,
+                "/xl/drawings/vmlDrawing1.vml",
+                $"""<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="{shape}" o:spid="{shape}" type="#_x0000_t201"><x:ClientData ObjectType="Checkbox"><x:Anchor>1, 0, 1, 0, 3, 0, 4, 0</x:Anchor></x:ClientData></v:shape></xml>""",
+                "rIdVml");
+        }
+
+        workbook.Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertOutcome(result, succeeds, messagePart);
+    }
+
+    [TestMethod]
+    public async Task AControlAnchoredInOneFormNeedsNoShape()
+    {
+        string anchor = $"<anchor xmlns:xdr=\"{Xdr}\" moveWithCells=\"1\"><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></from>" +
+            "<to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor>";
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Data",
+                Grid(),
+                $"""<controls><mc:AlternateContent xmlns:mc="{Mc}"><mc:Choice Requires="x14"><control shapeId="1025" name="Box"><controlPr defaultSize="0">{anchor}</controlPr></control></mc:Choice><mc:Fallback><control shapeId="1025" name="Box"/></mc:Fallback></mc:AlternateContent></controls>""")
+            .Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertOutcome(result, true, string.Empty);
+    }
+
+    [TestMethod]
     [DataRow("legacyDrawingHF", "CH", "", true, "", DisplayName = "header picture")]
     [DataRow("legacyDrawingHF", "RFEVEN", "", true, "", DisplayName = "even-page footer picture")]
     [DataRow("legacyDrawingHF", "Picture1", "", false, "not placed on its cells", DisplayName = "unnamed shape in the header drawing")]

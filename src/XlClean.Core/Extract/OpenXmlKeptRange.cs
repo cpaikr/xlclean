@@ -39,6 +39,7 @@ internal static class OpenXmlKeptRange
     private const string SpreadsheetDrawingNamespace = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
     private const string VmlNamespace = "urn:schemas-microsoft-com:vml";
     private const string VmlExcelNamespace = "urn:schemas-microsoft-com:office:excel";
+    private const string VmlOfficeNamespace = "urn:schemas-microsoft-com:office:office";
     private const string ThreadedCommentsNamespace = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
     private const string RelationshipNamespace = OpenXmlExtractWorkbook.RelationshipNamespace;
     private const string ThreadedCommentRelationship = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
@@ -358,7 +359,8 @@ internal static class OpenXmlKeptRange
     {
         ArgumentNullException.ThrowIfNull(sheetPart);
         ArgumentNullException.ThrowIfNull(range);
-        HashSet<string>? headerFooterDrawings = null;
+        (HashSet<string> headerFooterDrawings, HashSet<int> anchorlessShapes) = ScanSheet(sheetPart, sheetName);
+        HashSet<int> placedShapes = [];
         foreach (PackageRelationship relationship in sheetPart.GetRelationships())
         {
             if (IsPositionFreeRelationship(relationship.RelationshipType))
@@ -369,9 +371,12 @@ internal static class OpenXmlKeptRange
             PackagePart part = RelatedPart(sheetPart, relationship, sheetName);
             switch (relationship.RelationshipType)
             {
-                case RelationshipNamespace + "/vmlDrawing"
-                    when (headerFooterDrawings ??= HeaderFooterDrawingIds(sheetPart)).Contains(relationship.Id):
+                case RelationshipNamespace + "/vmlDrawing" when headerFooterDrawings.Contains(relationship.Id):
                     CheckLegacyDrawing(part, range, sheetName, headerFooter: true);
+                    break;
+
+                case RelationshipNamespace + "/vmlDrawing":
+                    placedShapes.UnionWith(CheckLegacyDrawing(part, range, sheetName, headerFooter: false));
                     break;
 
                 case RelationshipNamespace + "/table":
@@ -399,6 +404,15 @@ internal static class OpenXmlKeptRange
 
                     break;
             }
+        }
+
+        // A control or OLE object without an anchor is placed by its own legacy drawing shape,
+        // which the loop above checked; another shape inside the range does not place it.
+        anchorlessShapes.ExceptWith(placedShapes);
+        if (anchorlessShapes.Count > 0)
+        {
+            throw ExtractFailureException.Unsupported(
+                $"Sheet '{sheetName}' has a control or OLE object (shape {anchorlessShapes.Min()}) with neither an anchor nor a legacy drawing shape that places it.");
         }
     }
 
@@ -623,19 +637,23 @@ internal static class OpenXmlKeptRange
         }
     }
 
-    // The relationship ids the worksheet's legacyDrawingHF elements name and no legacyDrawing
-    // element shares. That legacy drawing holds the header and footer pictures, which are placed
-    // on the printed page, not on cells.
-    private static HashSet<string> HeaderFooterDrawingIds(PackagePart sheetPart)
+    // HeaderFooter: the relationship ids the worksheet's legacyDrawingHF elements name and no
+    // legacyDrawing element shares. That legacy drawing holds the header and footer pictures,
+    // which are placed on the printed page, not on cells. AnchorlessShapes: the shape ids of the
+    // controls and OLE objects with no anchor in any of their forms (an mc:AlternateContent choice
+    // or fallback), which only a legacy drawing shape can place.
+    private static (HashSet<string> HeaderFooter, HashSet<int> AnchorlessShapes) ScanSheet(PackagePart sheetPart, string sheetName)
     {
         HashSet<string> ids = new(StringComparer.Ordinal);
         HashSet<string> cellDrawings = new(StringComparer.Ordinal);
+        HashSet<int> anchorless = [];
+        HashSet<int> anchored = [];
         using Stream stream = sheetPart.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
         reader.MoveToContent();
         if (!reader.Read())
         {
-            return ids;
+            return (ids, anchorless);
         }
 
         while (!reader.EOF)
@@ -653,6 +671,22 @@ internal static class OpenXmlKeptRange
 
                 reader.Skip();
             }
+            else if (reader.LocalName is "controls" or "oleObjects" or "AlternateContent")
+            {
+                foreach (XElement item in ((XElement)XNode.ReadFrom(reader)).DescendantsAndSelf()
+                    .Where(element => element.Name == Main + "control" || element.Name == Main + "oleObject"))
+                {
+                    if (int.TryParse((string?)item.Attribute("shapeId"), NumberStyles.None, CultureInfo.InvariantCulture, out int shape))
+                    {
+                        (item.Descendants(Main + "anchor").Any() ? anchored : anchorless).Add(shape);
+                    }
+                    else if (!item.Descendants(Main + "anchor").Any())
+                    {
+                        throw ExtractFailureException.Unsupported(
+                            $"Sheet '{sheetName}' has a control or OLE object with neither an anchor nor a readable shape id.");
+                    }
+                }
+            }
             else
             {
                 reader.Skip();
@@ -660,7 +694,8 @@ internal static class OpenXmlKeptRange
         }
 
         ids.ExceptWith(cellDrawings);
-        return ids;
+        anchorless.ExceptWith(anchored);
+        return (ids, anchorless);
     }
 
     // A note is placed by its cell; any other shape (a form control) by its anchor, which lists
@@ -668,9 +703,11 @@ internal static class OpenXmlKeptRange
     // A shape without client data has no cell position this tool can read, so it fails, except a
     // header or footer picture in the drawing legacyDrawingHF names: Excel writes those without
     // client data, with the shape id naming the page position (LH, CF, RHFIRST, CFEVEN, ...).
-    // Any shape there with client data is still placed by it.
-    private static void CheckLegacyDrawing(PackagePart part, CellArea range, string sheetName, bool headerFooter)
+    // Any shape there with client data is still placed by it. Returns the shape numbers (the n of
+    // _x0000_sn in o:spid or id) of the shapes other than notes, each of which is inside.
+    private static HashSet<int> CheckLegacyDrawing(PackagePart part, CellArea range, string sheetName, bool headerFooter)
     {
+        HashSet<int> placed = [];
         XElement drawing;
         try
         {
@@ -718,7 +755,17 @@ internal static class OpenXmlKeptRange
             }
 
             RequireInside("control", new CellArea(anchor[2] + 1, anchor[0] + 1, anchor[6] + 1, anchor[4] + 1), range, sheetName);
+            foreach (string? id in new[] { (string?)shape.Attribute(XName.Get("spid", VmlOfficeNamespace)), (string?)shape.Attribute("id") })
+            {
+                if (id is not null && id.StartsWith("_x0000_s", StringComparison.Ordinal) &&
+                    int.TryParse(id.AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out int number))
+                {
+                    placed.Add(number);
+                }
+            }
         }
+
+        return placed;
     }
 
     // L, C, or R; H or F; and nothing, FIRST, or EVEN for the first-page and even-page variants.
