@@ -98,7 +98,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] Design `extract --range`: keep one rectangle of a kept sheet and freeze
   what reads the rest ([plans/extract-range.md](plans/extract-range.md),
   2026-12-14).
-- [ ] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
+- [x] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
 
 ## Product constraints
 
@@ -127,6 +127,12 @@ files, without modifying source workbooks or overwriting earlier outputs.
   conditional format or validation: its target cannot be resolved either, so
   it stays and is counted in a warning. A spill reference (`A1#`) freezes,
   or fails such a location, whenever any array formula freezes.
+- `extract --range` keeps one rectangle of a sheet at its own addresses and
+  deletes the rest. A kept formula that may read a deleted cell freezes, a
+  defined name that may read one is deleted, and content that lies outside
+  the range or crosses its edge without being removable (tables, pivot
+  tables, drawings, comments, controls) fails the file
+  ([plans/extract-range.md](plans/extract-range.md)).
 - Windows is required only for the graphical app. The conversion engine and
   command-line workflow remain independently testable.
 - The CLI is a versioned process API. Stdout is one newline-terminated JSON
@@ -313,6 +319,35 @@ files, without modifying source workbooks or overwriting earlier outputs.
   fixture and reported `command: "extract"` with the `changes` fields. Not
   exercised: the GUI archive and GUI upgrade, the README install commands,
   and the Linux archive outside CI.
+- `extract --range` (2026-12-14, branch `feat/extract-range`, before release):
+  979 tests pass (Core 781, CLI 117, App 41, Update 40). The built CLI ran 25
+  `.xlsx` cases over the Excel-saved `ExtractRange.xlsx` and
+  `ExtractRangeContent.xlsx` fixtures: eight on `ExtractRange` (`Data`
+  limited to `B2:F12`, `A:C`, `3:9`, and `H1:H5` with no cell left; `Shared`
+  limited to `A2:H14`; `What` limited to `B2:G6` and to `B3:G6`, which cuts
+  the data tables' header row; and one run mixing `--sheet Other --sheet What`
+  with ranges on `Data` and `Shared`), fourteen on `ExtractRangeContent` (one
+  per kind of positioned content inside `C3:F6`, hyperlinks partly outside
+  with `D4:F8`, and one run with five limited sheets), and three expected
+  failures (a merged cell and a chart crossing the edge, a pivot cache reading
+  outside), which published nothing. Each of the 22 outputs opened in Excel 16
+  in its own hidden instance with no repair or "[Repaired]" caption; every
+  kept cell's `Value2` equaled the source's before and after `CalculateFull`;
+  every kept formula kept its text; no cell outside the range held a value or
+  formula; and Excel re-saved each one and reopened the copy with the same
+  values. Excel also reported the kept merged cell, hyperlinks (the one
+  partly outside dropped), two conditional formats, validations, table, auto
+  filter, note, chart, sparkline group, cell watch, scenario, and pivot table
+  at their source positions. An Excel-built workbook with header and footer
+  pictures (VML shape ids `CH` and `LF`) extracted with a range and reopened
+  with no repair, equal values, both `&G` codes, and the header picture
+  (read through `CenterHeaderPicture`; the footer picture was not read). Not
+  checked in Excel: chart rendering and series values, conditional-format and
+  validation behavior beyond their presence, threaded comments, form controls
+  and OLE objects on a limited sheet, `oneCellAnchor` drawings (they fail by
+  design), and real-world samples. The `.xlsb` outputs were checked the same
+  way earlier the same day (15 outputs, no repair, equal values before and
+  after `CalculateFull`); the `.xlsb` changes since then are tests only.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.

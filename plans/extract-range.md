@@ -1,7 +1,9 @@
 # xlclean extract: keep one range of a sheet
 
-Status: designed 2026-12-14; not built. [PLAN.md](../PLAN.md) owns current
-state; this document owns the design. It extends
+Status: designed and built 2026-12-14 for `.xlsx`, `.xlsm`, `.xlsb`, and the
+CLI; not released. [PLAN.md](../PLAN.md) owns current state; this document
+owns the design. [As built](#as-built) records where the implementation is
+stricter than or differs from it. It extends
 [extract.md](extract.md), whose rules apply unchanged unless stated here.
 
 ## Goal
@@ -219,6 +221,57 @@ not kept is an argument error.
 7. Excel desktop round trip of both formats.
 8. README, PLAN, and the `skills/xlclean` skill.
 
+## As built
+
+The implementation follows the design with these differences, each read from
+the code. All of them freeze or fail more, never less.
+
+- **Data tables** also need the row above and the column left of their
+  result cells inside, besides the result range and both input cells: a data
+  table whose substituted formulas or values were deleted would recalculate
+  from blanks (`DataTableInside` in `OpenXmlKeptRange` and `XlsbKeptRange`).
+  `.xlsb` also requires a second input cell that is not `A1` even when the
+  flags mark a one-input table.
+- **Drawings**: a `oneCellAnchor` or `absoluteAnchor` fails the file, because
+  its extent is in EMUs that depend on column widths and row heights. Only a
+  `twoCellAnchor` is placed. A legacy drawing shape without `x:ClientData`
+  fails, except a header or footer picture in the part `legacyDrawingHF`
+  names (`.xlsx` only; shape ids `LH` to `RF` with an optional `FIRST` or
+  `EVEN`, as Excel 16 writes them). In `.xlsb` such a picture still fails.
+- **Defined names**: an unqualified reference in a name taints it while any
+  sheet is limited, like a bare `!` one, since it reads the sheet the name is
+  used on. In `.xlsb` that is a PtgRef or PtgArea without a sheet.
+- **Table formula definitions** (calculated-column and totals formulas) are
+  judged with an unknown shift: a relative coordinate into a limited sheet
+  taints the definition even when the range covers the whole sheet.
+- **Computed ranges**: any `:` that does not join two literal corners is a
+  computed range, including `Sheet1!A1:Sheet1!B2` and `A1:B2:C3`.
+- **Fail closed in `.xlsx`**: worksheet relationships are allowed by type
+  (hyperlink, printer settings, image, custom property, control properties,
+  control, OLE object, package, and the placed tables, pivot tables,
+  comments, threaded comments, drawings, and legacy drawings).
+  `mc:AlternateContent` passes only when every branch holds `controls` or
+  `oleObjects`, whose anchors must then be inside. `smartTags`,
+  `webPublishItems`, `dataConsolidate`, and any other unclassified child or
+  `extLst` entry fail the file. A row or cell without an `r` attribute fails
+  rather than be placed by order.
+- **Cell watches and scenarios in `.xlsb`** fail as unknown records on every
+  sheet, limited or not, so their table rows apply to `.xlsx` only.
+- **`.xlsb` coordinates**: a coordinate the walker cannot place is reported
+  as an unknown value no kept range contains, so it taints. Where Excel's
+  form is not confirmed, a token is judged in both readings, as an offset
+  from the formula's cell and as written, and both rectangles must be inside:
+  PtgRef3d and PtgArea3d in a shared formula (Excel was seen writing offsets
+  only in conditional formats and validations), and a plain PtgRef or PtgArea
+  with a relative coordinate in a shared, conditional-format, or validation
+  formula.
+- **Pivot tables**: the location is widened to cover page fields above the
+  body (rows) and beside it (columns), which only fails more.
+- **Frozen counts differ between formats** for the same workbook: Excel shares
+  a formula over three to five cells in `.xlsx` but writes it cell by cell in
+  `.xlsb`, and an `.xlsb` array's other cells are formula records. Kept and
+  removed cells, names, and failures agree.
+
 ## Limits
 
 - A formula that asks whether another cell holds a formula (`FORMULATEXT`,
@@ -234,5 +287,11 @@ not kept is an argument error.
 
 - Which cell anchors the relative references of a conditional format or a
   validation with several areas. The rule above is safe under either answer.
-- Every `.xlsb` position-bearing layout, until an Excel-saved fixture holds
-  it.
+- `.xlsb` layouts read from [MS-XLSB] alone, which no Excel-saved fixture
+  holds: the page-field counts of BrtBeginSXLocation, BrtDValList, a bare
+  BrtUid, lists of several rectangles, PtgAreaN, and PtgRef3d and PtgArea3d
+  in shared formulas. The rest of the position-bearing layouts are confirmed
+  by the `ExtractRange` and `ExtractRangeContent` fixtures, and a row-input
+  data table's flags and the offsets of Excel 2010 conditional-format and
+  validation tokens by probe workbooks that were not committed
+  ([fixture notes](../tests/XlClean.Core.Tests/Fixtures/README.md)).
