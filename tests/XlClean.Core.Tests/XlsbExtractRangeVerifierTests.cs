@@ -199,6 +199,29 @@ public sealed class XlsbExtractRangeVerifierTests
     }
 
     [TestMethod]
+    public void RejectsADataTableKeptAfterAnotherWasDeletedWithoutFreezingAFormula()
+    {
+        // B2:C6 keeps the one-input table at C4:C6 whole, with its corner C3 and input B2, and
+        // deletes the two-input table at F4:G5. No ordinary formula freezes, so only the deleted
+        // table can require the kept one to go.
+        Extraction extraction = Extract("ExtractRange.xlsb", ["What"], "What", "B2:C6");
+        List<Biff12Record> source = Records(extraction.Source, SheetUri(extraction.Source, "What"));
+        List<Biff12Record> output = Records(extraction.Output, SheetUri(extraction.Output, "What"));
+        Assert.AreEqual(0, output.Count(record => record.Type == XlsbExtractRecords.DataTable));
+        Assert.AreEqual(source[CellIndex(source, "C3")].Type, output[CellIndex(output, "C3")].Type);
+        int table = source.FindIndex(record => record.Type == XlsbExtractRecords.DataTable && (record.Data[32] & 0x02) == 0);
+        Assert.IsTrue(XlsbKeptRange.DataTableInside(source[table], CellArea.Parse("B2:C6")));
+        string before = CellReference(source, table - 1);
+        extraction.EditSheet("What", records =>
+        {
+            records.Insert(CellIndex(records, before) + 1, source[table]);
+            return records;
+        });
+
+        extraction.AssertRejected("keeps a data table", extraction.Changes with { FrozenFormulas = extraction.Changes.FrozenFormulas - 1 });
+    }
+
+    [TestMethod]
     public void RejectsAMergedCellWhollyOutsideTheRange()
     {
         Extraction extraction = Extract("ExtractRangeContent.xlsb", ["Merge", "Other"], "Merge", "C3:F6");
