@@ -99,6 +99,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   what reads the rest ([plans/extract-range.md](plans/extract-range.md),
   2026-12-14).
 - [x] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
+- [x] Release 4.4.0 with `extract --range` and the named pivot-source fix
+  (2026-12-14).
 
 ## Product constraints
 
@@ -320,7 +322,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   fixture and reported `command: "extract"` with the `changes` fields. Not
   exercised: the GUI archive and GUI upgrade, the README install commands,
   and the Linux archive outside CI.
-- `extract --range` (2026-12-14, branch `feat/extract-range`, before release):
+- `extract --range` (2026-12-14, branch `feat/extract-range`, before the
+  4.4.0 release):
   1043 tests pass (Core 845, CLI 117, App 41, Update 40). Two independent
   reviews then found references that could still read a deleted cell, all
   fixed with tests in both formats: `SUMIF`, `AVERAGEIF`, `LOOKUP`, `CELL`,
@@ -372,6 +375,18 @@ files, without modifying source workbooks or overwriting earlier outputs.
   41, Update 40); a kept `.xlsx` pivot table whose cache names a sheet and a
   name or table that reads a removed sheet now fails without `--range` too,
   as [the plan](plans/extract.md#what-fails-the-file) says.
+- `xlclean` 4.4.0 (released 2026-12-14): the release workflow passed version
+  resolution, the Windows and Linux certification jobs, and publication, and
+  the release is the latest and not a pre-release. All three archives matched
+  `SHA256SUMS.txt`. A 4.3.0 CLI unpacked from its release archive into a
+  scratch folder reported the update with `xlclean upgrade --check`, replaced
+  itself with `xlclean upgrade`, and then reported `xlclean 4.4.0`. The
+  upgraded executable ran `extract --sheet Other --range Data!B2:F12` on the
+  `ExtractRange` fixtures in both formats and reported `keptRanges`,
+  `removedCells` 43, and 24 (`.xlsx`) and 19 (`.xlsb`) frozen formulas. Not
+  exercised: the GUI archive and GUI upgrade, the README install commands,
+  the Linux archive outside CI, and the released outputs in Excel (the same
+  code was opened in Excel before the release).
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
