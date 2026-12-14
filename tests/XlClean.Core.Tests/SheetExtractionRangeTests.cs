@@ -643,6 +643,37 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("Data!$B$2:$C$3", true, DisplayName = "name inside")]
+    [DataRow("Data!$A$1:$C$3", false, DisplayName = "name reaching outside")]
+    public async Task APivotCacheReadingANamedSourceFollowsTheName(string sales, bool succeeds)
+    {
+        // A worksheetSource may give a name in place of ref, with the sheet beside it.
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        string cache = PivotCache("Data").Replace("ref=\"A1:A2\" sheet=\"Data\"", "sheet=\"Data\" name=\"Sales\"", StringComparison.Ordinal);
+        Assert.Contains("name=\"Sales\"", cache);
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid())
+            .Sheet("Other", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .SheetPart("Other", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", PivotTable("Pivot", 1), "rIdPivot")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition1.xml", cache, "rIdCache1")
+            .Names($"""<definedName name="Sales">{sales}</definedName>""")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/></pivotCaches>""")
+            .Save(input);
+        LinkPivotTables(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data", "Other"], ("Data", KeptRange));
+
+        if (succeeds)
+        {
+            Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        }
+        else
+        {
+            AssertFailedWithoutOutput(result, WorkbookFailureKind.UnsupportedWorkbookContent, "cell outside a kept range");
+        }
+    }
+
+    [TestMethod]
     [DataRow("""<row><c r="B2"><v>1</v></c></row>""", DisplayName = "row without a number")]
     [DataRow("""<row r="2"><c><v>1</v></c></row>""", DisplayName = "cell without a reference")]
     public async Task ALimitedSheetMustPlaceEveryRowAndCell(string rows)

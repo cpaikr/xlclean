@@ -120,8 +120,9 @@ A location that cannot be frozen fails the file with
 `unsupported-workbook-content` when a reference in it is not inside: a
 conditional-format or validation formula, a sparkline range, a chart or
 chartEx formula, a shape text link, a linked picture, a form-control link,
-and a pivot table whose cache source is a range that is not inside. An unused
-pivot cache of this workbook is dropped, as today.
+and a pivot table whose cache source is a range that is not inside. A cache
+source given by name is judged by that name, read in the scope of the sheet
+beside it. An unused pivot cache of this workbook is dropped, as today.
 
 The formulas of a conditional format or a validation are relative to an
 anchor cell of its range list. Which cell Excel uses for a list of several

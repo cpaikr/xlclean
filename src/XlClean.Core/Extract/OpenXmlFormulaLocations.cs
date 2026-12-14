@@ -588,8 +588,25 @@ internal static class OpenXmlFormulaLocations
             }
             else if ((string?)range.Attribute("sheet") is { } sheet)
             {
-                AddSheetRange(references, sheet, (string?)range.Attribute("ref"));
-                described.Add($"{sheet}!{(string?)range.Attribute("ref")}");
+                // A named source may carry the sheet of a local name ([MS-OI29500] worksheetSource),
+                // so the name is read in that sheet's scope, as .xlsb does, and the sheet still
+                // counts. Without a limited sheet only the sheet decides, as before.
+                if (range.Attribute("ref") is null && (string?)range.Attribute("name") is { } name && model.HasLimitedSheets)
+                {
+                    if (!model.HasNameOrTable(name))
+                    {
+                        return (name, FormulaReferences.Unreadable);
+                    }
+
+                    references.AddSheet(new SheetSpan(sheet, null));
+                    references.AddName(new NameReference(sheet, name));
+                    described.Add(name);
+                }
+                else
+                {
+                    AddSheetRange(references, sheet, (string?)range.Attribute("ref"));
+                    described.Add($"{sheet}!{(string?)range.Attribute("ref")}");
+                }
             }
             else if ((string?)range.Attribute("name") is { } name && model.HasNameOrTable(name))
             {
