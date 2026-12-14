@@ -333,8 +333,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   BrtColSpan of the cells left, pivot page areas follow [MS-XLSB], a record
   misplaced inside an `.xlsb` group fails, and the `.xlsx` checks cover
   anchorless controls, named pivot sources, and deleted array anchors
-  ([plan](plans/extract-range.md#as-built)). These fixes came after the
-  Excel round trips below and were not rechecked in Excel. The built CLI ran 25
+  ([plan](plans/extract-range.md#as-built)). The Excel round trip was run
+  again on the final code; the first run is described next. The built CLI ran 25
   `.xlsx` cases over the Excel-saved `ExtractRange.xlsx` and
   `ExtractRangeContent.xlsx` fixtures: eight on `ExtractRange` (`Data`
   limited to `B2:F12`, `A:C`, `3:9`, and `H1:H5` with no cell left; `Shared`
@@ -361,8 +361,12 @@ files, without modifying source workbooks or overwriting earlier outputs.
   and OLE objects on a limited sheet, `oneCellAnchor` drawings (they fail by
   design), and real-world samples. The `.xlsb` outputs were checked the same
   way earlier the same day (15 outputs, no repair, equal values before and
-  after `CalculateFull`); the `.xlsb` transform changes from the PR review,
-  row spans among them, were not rechecked in Excel.
+  after `CalculateFull`). After the PR review fixes the round trip ran again
+  on both formats with the same checks: the 25 cases plus eight that cut rows
+  in the middle of their cells (left, right, both, and rows left with no
+  cell), 30 `.xlsx` and 28 `.xlsb` outputs, all without a repair, a changed
+  value, or a cell outside the range. The eight expected failures published
+  nothing; two of them are `.xlsb` only (cell watch and scenario records).
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
