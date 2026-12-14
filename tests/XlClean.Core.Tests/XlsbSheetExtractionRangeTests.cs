@@ -187,6 +187,28 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("xlsx")]
+    [DataRow("xlsb")]
+    public async Task AHyperlinkToADeletedCellOfAKeptSheetHasItsOwnWarning(string format)
+    {
+        // Link!D4 leads to Other!A1: deleted when Other is limited to B2:H8, gone with Other when
+        // only Link is kept.
+        string input = Copy($"{Content}.{format}", testDirectory);
+
+        SheetExtractionFileResult limited = await Extract(input, ["Link", "Other"], "limited", [("Link", "C3:F6"), ("Other", "B2:H8")]);
+        SheetExtractionFileResult removed = await Extract(input, ["Link"], "removed", [("Link", "C3:F6")]);
+
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        Assert.AreEqual(WorkbookFailureKind.None, removed.FailureKind, removed.ErrorMessage);
+        StringAssert.StartsWith(
+            limited.Warnings.Single(warning => warning.Contains("hyperlinks", StringComparison.Ordinal)),
+            $"1 hyperlinks {SheetExtractionEngine.HyperlinkOutsideRangeWarningPhrase}");
+        StringAssert.StartsWith(
+            removed.Warnings.Single(warning => warning.Contains("hyperlinks", StringComparison.Ordinal)),
+            $"1 hyperlinks {SheetExtractionEngine.HyperlinkWarningPhrase}");
+    }
+
+    [TestMethod]
     [DataRow(Range, "Data,Other,What,Shared", "Data!B2:F12", "", false, DisplayName = "Data, stored differently")]
     [DataRow(Range, "Data,Other", "Data!A:C", "", false, DisplayName = "whole columns, stored differently")]
     [DataRow(Range, "Data", "Data!H1:H5", "", true, DisplayName = "no cell left")]

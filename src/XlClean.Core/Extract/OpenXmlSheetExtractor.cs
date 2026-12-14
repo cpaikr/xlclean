@@ -95,8 +95,11 @@ internal static class OpenXmlSheetExtractor
             OpenXmlKeptRange.CheckParts(workbook.Sheets[sheet].Part!, range, workbook.Sheets[sheet].Name);
         }
 
-        (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) =
-            CheckLocations(package, workbook, model, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
+        ExtractTaintModel? withoutRanges = selection.KeptRanges.Count > 0
+            ? workbook.CreateModel(selection.Removed, model.SpillAnchorsFrozen, userFunctionsRemoved)
+            : null;
+        (int hyperlinksToRemovedSheets, int hyperlinksOutsideRanges, int indirectLocations, int userFunctionLocations) =
+            CheckLocations(package, workbook, model, withoutRanges, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
 
         TableRewrite[] tableRewrites = [.. workbook.Tables
             .Where(table => kept.Contains(table.Sheet))
@@ -195,6 +198,11 @@ internal static class OpenXmlSheetExtractor
             warnings.Add(SheetExtractionEngine.HyperlinkWarning(hyperlinksToRemovedSheets));
         }
 
+        if (hyperlinksOutsideRanges > 0)
+        {
+            warnings.Add(SheetExtractionEngine.HyperlinkOutsideRangeWarning(hyperlinksOutsideRanges));
+        }
+
         warnings.AddRange(vbaWarnings);
         return new SheetExtractionEngine.SheetExtractionReport(
             new SheetExtractionChanges(
@@ -248,19 +256,22 @@ internal static class OpenXmlSheetExtractor
         }
     }
 
-    // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets and
-    // locations that call INDIRECT or another sheet-dependent function, or a function of a removed
-    // VBA project, which stay.
-    private static (int Hyperlinks, int IndirectLocations, int UserFunctionLocations) CheckLocations(
+    // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets, hyperlinks
+    // to deleted cells of kept sheets (those the model without kept ranges, withoutRanges, does not
+    // taint), and locations that call INDIRECT or another sheet-dependent function, or a function of
+    // a removed VBA project, which stay.
+    private static (int HyperlinksToRemovedSheets, int HyperlinksOutsideRanges, int IndirectLocations, int UserFunctionLocations) CheckLocations(
         Package package,
         OpenXmlExtractWorkbook workbook,
         ExtractTaintModel model,
+        ExtractTaintModel? withoutRanges,
         SheetSelection selection,
         CancellationToken cancellationToken,
         out IReadOnlySet<Uri> usedPivotCaches)
     {
         FormulaLocationScan scan = OpenXmlFormulaLocations.Scan(package, workbook, model, selection.Kept, cancellationToken);
         int hyperlinks = 0;
+        int outsideRanges = 0;
         int indirect = 0;
         int userFunctions = 0;
         foreach (FormulaLocation location in scan.Locations)
@@ -283,7 +294,15 @@ internal static class OpenXmlSheetExtractor
 
             if (location.Kind == FormulaLocationKind.Hyperlink)
             {
-                hyperlinks++;
+                if (withoutRanges is not null && !withoutRanges.Classify(location.References, location.Sheet, location.Shift).Tainted)
+                {
+                    outsideRanges++;
+                }
+                else
+                {
+                    hyperlinks++;
+                }
+
                 continue;
             }
 
@@ -293,7 +312,7 @@ internal static class OpenXmlSheetExtractor
         }
 
         usedPivotCaches = scan.UsedPivotCaches;
-        return (hyperlinks, indirect, userFunctions);
+        return (hyperlinks, outsideRanges, indirect, userFunctions);
     }
 
     private static Dictionary<int, SheetPlan> ReadSheets(

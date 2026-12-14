@@ -247,6 +247,12 @@ public static class SheetExtractionEngine
     /// <summary>Phrase in the warning for hyperlinks to removed sheets, whose first number is their count.</summary>
     public const string HyperlinkWarningPhrase = "point to removed sheets";
 
+    /// <summary>
+    /// Phrase in the warning for hyperlinks on kept cells to cells of kept sheets that were deleted
+    /// because they lie outside a kept range, whose first number is their count.
+    /// </summary>
+    public const string HyperlinkOutsideRangeWarningPhrase = "point to cells outside the kept ranges";
+
     /// <summary>Phrase in the warning for a VBA project removed from the output, the default.</summary>
     public const string VbaProjectRemovedWarningPhrase = "VBA project was removed";
 
@@ -321,6 +327,9 @@ public static class SheetExtractionEngine
 
     internal static string HyperlinkWarning(int count) =>
         $"{count} hyperlinks {HyperlinkWarningPhrase} and no longer lead anywhere.";
+
+    internal static string HyperlinkOutsideRangeWarning(int count) =>
+        $"{count} hyperlinks {HyperlinkOutsideRangeWarningPhrase}, which were deleted, so they lead to empty cells.";
 
     internal static string VbaProjectRemovedWarning() =>
         $"The {VbaProjectRemovedWarningPhrase}; pass --keep-vba to keep it.";

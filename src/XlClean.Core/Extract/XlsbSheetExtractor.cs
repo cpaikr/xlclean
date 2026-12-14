@@ -97,7 +97,11 @@ internal static class XlsbSheetExtractor
         locations.AddRange(OpenXmlFormulaLocations
             .Scan(package, selection.Kept.Select(sheet => (sheet, workbook.Sheets[sheet].Part!)), model, cancellationToken)
             .Locations);
-        (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) = CheckLocations(workbook, model, locations);
+        ExtractTaintModel? withoutRanges = selection.KeptRanges.Count > 0
+            ? workbook.CreateModel(selection.Removed, model.SpillAnchorsFrozen, userFunctionsRemoved)
+            : null;
+        (int hyperlinksToRemovedSheets, int hyperlinksOutsideRanges, int indirectLocations, int userFunctionLocations) =
+            CheckLocations(workbook, model, withoutRanges, locations);
 
         // A what-if data table recalculates from cells that may now be frozen. Deleted cells alone
         // freeze none, as in .xlsx; a data table that reaches outside a kept range freezes all.
@@ -205,6 +209,11 @@ internal static class XlsbSheetExtractor
             warnings.Add(SheetExtractionEngine.HyperlinkWarning(hyperlinksToRemovedSheets));
         }
 
+        if (hyperlinksOutsideRanges > 0)
+        {
+            warnings.Add(SheetExtractionEngine.HyperlinkOutsideRangeWarning(hyperlinksOutsideRanges));
+        }
+
         warnings.AddRange(vbaWarnings);
 
         return new SheetExtractionEngine.SheetExtractionReport(
@@ -266,15 +275,18 @@ internal static class XlsbSheetExtractor
         return BinaryPrimitives.ReadUInt32LittleEndian(span.Extra(record));
     }
 
-    // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets and
-    // locations that call INDIRECT or another sheet-dependent function, or a function of a removed
-    // VBA project.
-    private static (int Hyperlinks, int IndirectLocations, int UserFunctionLocations) CheckLocations(
+    // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets, hyperlinks
+    // to deleted cells of kept sheets (those the model without kept ranges, withoutRanges, does not
+    // taint), and locations that call INDIRECT or another sheet-dependent function, or a function of
+    // a removed VBA project.
+    private static (int HyperlinksToRemovedSheets, int HyperlinksOutsideRanges, int IndirectLocations, int UserFunctionLocations) CheckLocations(
         XlsbExtractWorkbook workbook,
         ExtractTaintModel model,
+        ExtractTaintModel? withoutRanges,
         List<FormulaLocation> locations)
     {
         int hyperlinks = 0;
+        int outsideRanges = 0;
         int indirect = 0;
         int userFunctions = 0;
         foreach (FormulaLocation location in locations)
@@ -297,7 +309,15 @@ internal static class XlsbSheetExtractor
 
             if (location.Kind == FormulaLocationKind.Hyperlink)
             {
-                hyperlinks++;
+                if (withoutRanges is not null && !withoutRanges.Classify(location.References, location.Sheet, location.Shift).Tainted)
+                {
+                    outsideRanges++;
+                }
+                else
+                {
+                    hyperlinks++;
+                }
+
                 continue;
             }
 
@@ -306,7 +326,7 @@ internal static class XlsbSheetExtractor
                 $"a cell outside a kept range, another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
         }
 
-        return (hyperlinks, indirect, userFunctions);
+        return (hyperlinks, outsideRanges, indirect, userFunctions);
     }
 
     private static Dictionary<int, SheetPlan> ReadSheets(
