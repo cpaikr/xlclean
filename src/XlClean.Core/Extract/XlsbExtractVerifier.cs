@@ -14,7 +14,8 @@ using System.IO.Packaging;
 /// the kept worksheets and their tables, the shared-string table, and the extended properties is
 /// byte-identical. From the source side, every relationship and part survives unless
 /// <see cref="ExtractPackageComparison"/> lists it as removable or it is the binary index of a
-/// changed sheet. Defined names are the source names minus the deleted ones, in order, and only
+/// changed sheet. The VBA project is gone by default and byte-identical when it was to be kept.
+/// Defined names are the source names minus the deleted ones, in order, and only
 /// names local to a removed sheet or tainted are deleted. No link to another workbook remains,
 /// every Xti is valid, and every kept pivot table's cache id resolves to the cache part the
 /// source listed for it.
@@ -37,17 +38,20 @@ using System.IO.Packaging;
 /// sheet token names the same sheets by name in both workbooks, and its source span covers no
 /// removed sheet by source position, so a span that lost a middle sheet fails; every name token
 /// names the same name and scope. Each kept formula is then re-read from the output alone: it must
-/// resolve fully, read no other workbook, and as a cell formula call no INDIRECT.
+/// resolve fully, read no other workbook, and as a cell formula call no INDIRECT and, when the
+/// VBA project was removed, no function Excel does not define.
 /// </para>
 /// </remarks>
 internal static class XlsbExtractVerifier
 {
     private const string ExternalLinkContentType = "application/vnd.ms-excel.externalLink";
 
-    public static void Verify(
+    /// <returns>Whether the source had a VBA project that the output no longer has.</returns>
+    public static bool Verify(
         string sourcePath,
         string outputPath,
         IReadOnlyList<string> sheetNames,
+        bool keepVbaProject,
         SheetExtractionChanges changes,
         CancellationToken cancellationToken)
     {
@@ -89,7 +93,8 @@ internal static class XlsbExtractVerifier
             sourceBook.WorkbookPart,
             sourceBook.Sheets.Where(sheet => removed[sheet.Position]).Select(sheet => sheet.RelationshipId),
             keptSource.Select(sheet => sheet.Part!),
-            cache => XlsbPivotTables.HasWorkbookSource(cache, cancellationToken));
+            cache => XlsbPivotTables.HasWorkbookSource(cache, cancellationToken),
+            keepVbaProject);
         foreach (XlsbSheet sheet in keptSource)
         {
             // A binary index holds offsets into its sheet stream, so it goes when the stream changed.
@@ -103,9 +108,10 @@ internal static class XlsbExtractVerifier
         }
 
         ExtractPackageComparison.Compare(source, output, rewritten, removable);
+        bool removedVbaProject = ExtractVbaProject.Verify(sourceBook.WorkbookPart, output, keepVbaProject);
         CheckLinks(output, outputBook, sourceBook, changes);
 
-        ExtractTaintModel outputModel = outputBook.CreateModel([]);
+        ExtractTaintModel outputModel = outputBook.CreateModel([], userFunctionsRemoved: removedVbaProject);
         FormulaComparer formulas = new(sourceBook, outputBook, outputModel, outputBook.CreateModel([], spillAnchorsFrozen: true), removed);
 
         byte[][] sourceStringTable = LoadStrings(sourceStrings, cancellationToken);
@@ -186,6 +192,7 @@ internal static class XlsbExtractVerifier
         formulas.CheckSpill(findings.FrozeArrayAnchor);
         CheckPivotCaches(sourceBook, outputBook, cancellationToken);
         CheckViews(outputBook);
+        return removedVbaProject;
     }
 
     private static void CompareSheetLists(XlsbExtractWorkbook source, XlsbExtractWorkbook output, XlsbSheet[] kept, Package outputPackage)
@@ -770,10 +777,11 @@ internal static class XlsbExtractVerifier
                 {
                     FormulaReferences references = output.References(outputTokens);
                     FormulaTaint taint = outputModel.Classify(references, outputSheet);
-                    if (taint.Tainted || (isCell && taint.CallsIndirect))
+                    if (taint.Tainted || (isCell && (taint.CallsIndirect || taint.CallsUserFunction)))
                     {
                         throw new ExtractVerificationException(
-                            $"In {where}, a kept formula reads something the output does not have, another workbook, or INDIRECT.");
+                            $"In {where}, a kept formula reads something the output does not have, another workbook, or INDIRECT, " +
+                            "or calls a function of the removed VBA project.");
                     }
 
                     // Directly or through a defined name.

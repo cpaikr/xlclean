@@ -177,7 +177,10 @@ internal sealed class OpenXmlExtractWorkbook
     }
 
     /// <summary>Builds the taint model for removing <paramref name="removedSheets"/>.</summary>
-    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false)
+    /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
+    /// <param name="spillAnchorsFrozen">Whether every use of the spill operator is tainted.</param>
+    /// <param name="userFunctionsRemoved">Whether the VBA project is removed, so calls to functions Excel does not define freeze.</param>
+    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false, bool userFunctionsRemoved = false)
     {
         List<TableInfo> tables = [];
         foreach (OpenXmlTable table in Tables)
@@ -194,7 +197,8 @@ internal sealed class OpenXmlExtractWorkbook
             removedSheets,
             [.. Names.Select(name => name.Info)],
             tables,
-            spillAnchorsFrozen);
+            spillAnchorsFrozen,
+            userFunctionsRemoved);
     }
 
     /// <summary>The source URI of the package root's relationships.</summary>

@@ -124,13 +124,14 @@ internal static class CliApplication
         defined name that is removed is replaced by its last saved value.
 
         Usage:
-          xlclean extract --output <directory> --sheet <name> [--sheet <name>]... <workbook>...
+          xlclean extract --output <directory> --sheet <name> [--sheet <name>]... [--keep-vba] <workbook>...
 
         Options:
           -o, --output <directory>  Required destination directory.
           -s, --sheet <name>        Required worksheet to keep; repeat for more. Whole
                                     name, case ignored. Kept sheets stay in workbook order.
                                     Write a name that starts with '-' as --sheet=<name>.
+              --keep-vba            Keep the VBA project unchanged instead of removing it.
           -h, --help                Show this help.
               --version             Show the version.
           --                        Treat every later argument as a workbook path.
@@ -142,24 +143,31 @@ internal static class CliApplication
         3-D range spanning one, a table on one, or a defined name that reads one),
         another workbook, or calls INDIRECT or another function that depends on the
         set of sheets (SHEET, SHEETS, GET.CELL, GET.WORKBOOK, EVALUATE, TEXTREF,
-        GET.DOCUMENT, NAMES, GET.DEF), or that cannot be read; every data table, once
-        anything else is frozen; and every spill reference (A1#), once an array
-        formula is frozen.
+        GET.DOCUMENT, NAMES, GET.DEF), or that cannot be read; when the VBA project
+        is removed, a formula that calls a function Excel does not define (a VBA or
+        add-in function), directly or through a defined name; every data table,
+        once anything else is frozen; and every spill reference (A1#), once an
+        array formula is frozen.
         Removed: the other sheets, defined names that read them, table formula
         definitions that read them, links to other workbooks, pivot caches of this
         workbook's ranges that no kept pivot table uses, the calculation chain,
         unused shared strings, the sheet list in the document properties, the
-        thumbnail, and web-publish entries. When anything was removed or frozen,
-        Excel recalculates on open. Not cleaned: the VBA project, custom XML, rich
-        data, document properties, printer settings, unused styles, and pivot
-        caches of external data, OLAP cubes, consolidations, or scenarios. Before an
-        output is published, every kept cell is checked against the source, every
-        reference re-read, and every part, relationship, and defined name not removed
-        above is checked to remain.
+        thumbnail, web-publish entries, and the VBA project with its signatures
+        (unless --keep-vba). A macro-enabled workbook keeps its extension; shapes,
+        controls, and a custom ribbon that call macros stay but no longer work.
+        When anything was removed or frozen, Excel recalculates on open. Not
+        cleaned: custom XML, rich data, document properties, printer settings,
+        unused styles, and pivot caches of external data, OLAP cubes,
+        consolidations, or scenarios. A project kept with --keep-vba is not
+        rewritten or checked and may refer to removed sheets. Before an output is
+        published, every kept cell is checked against the source, every reference
+        re-read, and every part, relationship, and defined name not removed above
+        is checked to remain.
 
         changes: keptSheets and removedSheets (names in workbook order),
           frozenFormulas, removedDefinedNames, removedExternalLinks,
-          removedTableFormulaDefinitions.
+          removedTableFormulaDefinitions, removedVbaProject (true when the
+          source had a VBA project and the output does not).
 
         Failure kinds: invalid-input (a sheet is missing, or every kept sheet is
           hidden), missing-cached-value, invalid-workbook, file-access, unexpected,
@@ -173,7 +181,12 @@ internal static class CliApplication
         Warnings: manual calculation mode; formulas frozen because they call
         INDIRECT; conditional formats, data validations, or other formulas outside
         the cells that call INDIRECT and were kept unchecked; hyperlinks to removed
-        sheets; a VBA project that may refer to removed sheets.
+        sheets; formulas frozen because they call functions from the removed VBA
+        project (count), and such formulas kept outside the cells (count); the VBA
+        project was removed; shapes or controls on the kept sheets that no longer
+        run their macros (count); a custom ribbon whose macro
+        buttons no longer work; with --keep-vba, the kept project was not checked
+        and may refer to removed sheets.
 
         The tool does not calculate formulas. Recalculate and save workbooks in
         Excel before use.
@@ -413,7 +426,10 @@ internal static class CliApplication
                     styleCleaner,
                     cancellationToken),
                 CliCommand.Extract => RunExtract(
-                    new SheetExtractionRequest(options.InputPaths, options.OutputDirectory, options.SheetNames),
+                    new SheetExtractionRequest(options.InputPaths, options.OutputDirectory, options.SheetNames)
+                    {
+                        KeepVbaProject = options.KeepVbaProject,
+                    },
                     extractor,
                     cancellationToken),
                 _ => throw new UnreachableException(),
@@ -652,6 +668,7 @@ internal static class CliApplication
                     writer.WriteNumber("removedDefinedNames", changes.RemovedDefinedNames);
                     writer.WriteNumber("removedExternalLinks", changes.RemovedExternalLinks);
                     writer.WriteNumber("removedTableFormulaDefinitions", changes.RemovedTableFormulaDefinitions);
+                    writer.WriteBoolean("removedVbaProject", changes.RemovedVbaProject);
                 }
                 : null,
             file.Warnings))];

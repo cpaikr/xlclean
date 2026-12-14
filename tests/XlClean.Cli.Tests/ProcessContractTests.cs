@@ -189,11 +189,38 @@ public sealed class ProcessContractTests
         Assert.AreEqual(1, changes.GetProperty("frozenFormulas").GetInt32());
         Assert.AreEqual(0, changes.GetProperty("removedDefinedNames").GetInt32());
         Assert.AreEqual(0, changes.GetProperty("removedExternalLinks").GetInt32());
+        Assert.IsFalse(changes.GetProperty("removedVbaProject").GetBoolean());
         string output = file.GetProperty("output").GetString()!;
         Assert.AreEqual("Book_시트추출.xlsx", Path.GetFileName(output));
         CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
         Assert.IsNull(ReadFormula(output));
         Assert.AreEqual("42", ReadValue(output));
+    }
+
+    [TestMethod]
+    public async Task ExtractRemovesTheVbaProjectUnlessAskedToKeepIt()
+    {
+        string input = Path.Combine(workingDirectory, "Macro.xlsm");
+        CreateTwoSheetWorkbook(input, macroEnabled: true);
+
+        ProcessResult removed = await Run("extract", "--output", Path.Combine(workingDirectory, "removed"), "-s", "data", input);
+        ProcessResult kept = await Run("extract", "--keep-vba", "--output", Path.Combine(workingDirectory, "kept"), "-s", "data", input);
+
+        foreach ((ProcessResult result, bool removesProject) in new[] { (removed, true), (kept, false) })
+        {
+            Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
+            Assert.IsEmpty(result.StandardError);
+            using JsonDocument document = ParseSingleDocument(result);
+            JsonElement file = document.RootElement.GetProperty("files")[0];
+            Assert.AreEqual(removesProject, file.GetProperty("changes").GetProperty("removedVbaProject").GetBoolean());
+            string warning = file.GetProperty("warnings")[0].GetString()!;
+            StringAssert.Contains(warning, removesProject ? "VBA project was removed" : "VBA project was kept unchanged");
+            string output = file.GetProperty("output").GetString()!;
+            Assert.AreEqual("Macro_시트추출.xlsm", Path.GetFileName(output));
+            using SpreadsheetDocument document2 = SpreadsheetDocument.Open(output, isEditable: false);
+            Assert.AreEqual(SpreadsheetDocumentType.MacroEnabledWorkbook, document2.DocumentType);
+            Assert.AreEqual(!removesProject, document2.WorkbookPart!.VbaProjectPart is not null);
+        }
     }
 
     [TestMethod]
@@ -381,10 +408,18 @@ public sealed class ProcessContractTests
     }
 
     // Source holds 42; Data's only cell reads it with a formula, so extracting Data freezes it.
-    private static void CreateTwoSheetWorkbook(string path)
+    private static void CreateTwoSheetWorkbook(string path, bool macroEnabled = false)
     {
-        using SpreadsheetDocument document = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook);
+        using SpreadsheetDocument document = SpreadsheetDocument.Create(
+            path,
+            macroEnabled ? SpreadsheetDocumentType.MacroEnabledWorkbook : SpreadsheetDocumentType.Workbook);
         WorkbookPart workbookPart = document.AddWorkbookPart();
+        if (macroEnabled)
+        {
+            using MemoryStream project = new([0xD0, 0xCF, 0x11, 0xE0], writable: false);
+            workbookPart.AddNewPart<VbaProjectPart>().FeedData(project);
+        }
+
         Sheets sheets = new();
         workbookPart.Workbook = new Workbook(sheets);
         foreach ((string name, Cell cell) in new[]

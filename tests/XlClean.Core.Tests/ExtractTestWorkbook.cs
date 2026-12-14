@@ -19,12 +19,16 @@ internal sealed class ExtractTestWorkbook
     public const string AppUri = "/docProps/app.xml";
     public const string CalcChainUri = "/xl/calcChain.xml";
     public const string ExternalLinkUri = "/xl/externalLinks/externalLink1.xml";
+    public const string VbaProjectUri = "/xl/vbaProject.bin";
     public const string PivotTableRelationship = RelationshipNamespace + "/pivotTable";
     public const string PivotCacheRelationship = RelationshipNamespace + "/pivotCacheDefinition";
     public const string PivotRecordsRelationship = RelationshipNamespace + "/pivotCacheRecords";
     public const string PivotTableContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
     public const string PivotCacheContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
     public const string PivotRecordsContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
+
+    /// <summary>The project and the signatures <see cref="AddSignatures"/> relates to it.</summary>
+    public static readonly string[] ProjectParts = [VbaProjectUri, "/xl/vbaProjectSignature.bin", "/xl/vbaProjectSignatureAgile.bin"];
 
     private readonly List<SheetSpec> sheets = [];
     private readonly List<string> strings = [];
@@ -206,7 +210,7 @@ internal sealed class ExtractTestWorkbook
 
         if (macros)
         {
-            PackagePart project = package.CreatePart(new Uri("/xl/vbaProject.bin", UriKind.Relative), "application/vnd.ms-office.vbaProject");
+            PackagePart project = package.CreatePart(new Uri(VbaProjectUri, UriKind.Relative), "application/vnd.ms-office.vbaProject");
             using (Stream stream = project.GetStream(FileMode.Create, FileAccess.Write))
             {
                 stream.Write("macro payload"u8);
@@ -333,6 +337,30 @@ internal sealed class ExtractTestWorkbook
         }
 
         package.CreateRelationship(part.Uri, TargetMode.Internal, relationshipType);
+    }
+
+    /// <summary>
+    /// Relates two signature parts to the VBA project, as Excel does for a signed project; only
+    /// the project reaches them.
+    /// </summary>
+    public static void AddSignatures(string path)
+    {
+        using Package package = Package.Open(path, FileMode.Open, FileAccess.ReadWrite);
+        PackagePart project = package.GetPart(new Uri(VbaProjectUri, UriKind.Relative));
+        foreach ((string name, string type) in new[]
+        {
+            ("vbaProjectSignature", "http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature"),
+            ("vbaProjectSignatureAgile", "http://schemas.microsoft.com/office/2014/relationships/vbaProjectSignatureAgile"),
+        })
+        {
+            PackagePart signature = package.CreatePart(new Uri($"/xl/{name}.bin", UriKind.Relative), $"application/vnd.ms-office.{name}");
+            using (Stream stream = signature.GetStream(FileMode.Create, FileAccess.Write))
+            {
+                stream.Write(Encoding.UTF8.GetBytes(name));
+            }
+
+            project.CreateRelationship(signature.Uri, TargetMode.Internal, type);
+        }
     }
 
     public static string Escape(string value) =>

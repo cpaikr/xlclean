@@ -262,6 +262,7 @@ public sealed class XlsbSheetExtractionTests
         SheetExtractionEngine.SheetExtractionReport report = XlsbSheetExtractor.Transform(
             new WorkbookFile(input, input, input, WorkbookFormat.Binary, 0, 1, null),
             ["CfIndirect"],
+            keepVbaProject: false,
             CancellationToken.None);
 
         Assert.AreEqual(1, report.IndirectLocations);
@@ -308,18 +309,67 @@ public sealed class XlsbSheetExtractionTests
     }
 
     [TestMethod]
-    public async Task ThumbnailIsDeletedAndMacroProjectWarns()
+    public async Task ThumbnailAndVbaProjectAreDeletedByDefault()
     {
         string input = Copy("ExtractExternal.xlsb", testDirectory);
         AddPart(input, "/docProps/thumbnail.jpeg", "image/jpeg", SheetExtractionEngine.ThumbnailRelationship, null, [0xFF, 0xD8]);
-        AddPart(input, "/xl/vbaProject.bin", "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, WorkbookUri, [0]);
+        AddVbaProject(input);
+        string workbookContentType = ContentType(input, WorkbookUri);
 
         SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
 
         Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual("ExtractExternal_시트추출.xlsb", Path.GetFileName(result.OutputPath));
         Assert.IsFalse(PartExists(result.OutputPath!, "/docProps/thumbnail.jpeg"));
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/vbaProject.bin"));
+        Assert.IsFalse(PartExists(result.OutputPath!, "/xl/vbaProjectSignature.bin"));
+        Assert.AreEqual(workbookContentType, ContentType(result.OutputPath!, WorkbookUri));
+        Assert.IsTrue(result.Changes!.RemovedVbaProject);
+        Assert.AreEqual(SheetExtractionEngine.VbaProjectRemovedWarning(), result.Warnings[^1]);
+    }
+
+    [TestMethod]
+    public async Task KeepVbaKeepsTheProjectAndWarns()
+    {
+        string input = Copy("ExtractExternal.xlsb", testDirectory);
+        AddVbaProject(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, keepVbaProject: true, "Keep");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.IsFalse(result.Changes!.RemovedVbaProject);
+        Assert.AreEqual(SheetExtractionEngine.VbaProjectKeptWarning(), result.Warnings[^1]);
         Assert.IsTrue(PartExists(result.OutputPath!, "/xl/vbaProject.bin"));
-        Assert.Contains(SheetExtractionEngine.MacroWarning(), result.Warnings);
+        Assert.IsTrue(PartExists(result.OutputPath!, "/xl/vbaProjectSignature.bin"));
+    }
+
+    [TestMethod]
+    public async Task MacroCallersOnAKeptBinarySheetAreCounted()
+    {
+        string input = Copy("ExtractExternal.xlsb", testDirectory);
+        AddVbaProject(input);
+        string keep = SheetUri(input, "Keep");
+
+        // As Excel writes a form button and a shape with a macro into an .xlsb: VML and DrawingML.
+        AddPart(
+            input,
+            "/xl/drawings/vmlDrawing1.vml",
+            "application/vnd.openxmlformats-officedocument.vmlDrawing",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
+            keep,
+            """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape><x:ClientData ObjectType="Button"><x:FmlaMacro>FormButtonMacro</x:FmlaMacro></x:ClientData></v:shape></xml>"""u8.ToArray());
+        AddPart(
+            input,
+            "/xl/drawings/drawing1.xml",
+            "application/vnd.openxmlformats-officedocument.drawing+xml",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+            keep,
+            """<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:twoCellAnchor><xdr:graphicFrame macro=""/></xdr:twoCellAnchor><xdr:twoCellAnchor><xdr:sp macro="ShapeMacro" textlink=""/></xdr:twoCellAnchor></xdr:wsDr>"""u8.ToArray());
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual(SheetExtractionEngine.MacroCallerWarning(2), result.Warnings[^1]);
     }
 
     [TestMethod]
@@ -790,11 +840,33 @@ public sealed class XlsbSheetExtractionTests
     private static string[] NamesUsed(string path, Biff12Record formula) =>
         Workbook(path, workbook => Tokens(formula).Names.Select(token => workbook.Names[(int)token.NameIndex - 1].Info.Name).ToArray());
 
-    private async Task<SheetExtractionFileResult> ExtractSingle(string input, params string[] sheets)
+    private Task<SheetExtractionFileResult> ExtractSingle(string input, params string[] sheets) =>
+        ExtractSingle(input, keepVbaProject: false, sheets);
+
+    private async Task<SheetExtractionFileResult> ExtractSingle(string input, bool keepVbaProject, params string[] sheets)
     {
         SheetExtractionBatchResult batch = await SheetExtractionEngine.ExtractAsync(
-            new SheetExtractionRequest([input], outputDirectory, sheets));
+            new SheetExtractionRequest([input], outputDirectory, sheets) { KeepVbaProject = keepVbaProject });
         return batch.Files.Single();
+    }
+
+    // A project with one signature, as the OpenXML tests build it; only the project reaches the signature.
+    private static void AddVbaProject(string path)
+    {
+        AddPart(path, "/xl/vbaProject.bin", "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, WorkbookUri, [0xD0, 0xCF]);
+        AddPart(
+            path,
+            "/xl/vbaProjectSignature.bin",
+            "application/vnd.ms-office.vbaProjectSignature",
+            "http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature",
+            "/xl/vbaProject.bin",
+            [1]);
+    }
+
+    private static string ContentType(string path, string uri)
+    {
+        using System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return package.GetPart(new Uri(uri, UriKind.Relative)).ContentType;
     }
 
     private async Task AssertFailsWithoutOutput(string input, WorkbookFailureKind kind, string messagePart, params string[] sheets)

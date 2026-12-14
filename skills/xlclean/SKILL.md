@@ -64,10 +64,16 @@ or a failure to start.
   kept sheets stay. Sheet names match whole, case ignored; every workbook of
   the run must have every named sheet; write a name starting with `-` as
   `--sheet=<name>`. Once an array formula freezes, every spill reference
-  (`A1#`) freezes too. It does not remove the VBA project, custom XML, rich
-  data, document properties, printer settings, unused styles, or pivot
-  caches of external data, OLAP cubes, consolidations, or scenarios, so do
-  not promise a copy free of every trace of the removed sheets.
+  (`A1#`) freezes too. It removes the VBA project unless `--keep-vba` is
+  passed; pass it only when the request says the copy must keep its macros,
+  and say that the kept code was not checked. Shapes, controls, and a custom
+  ribbon that call macros stay but do nothing without the project. Cell
+  formulas that call functions Excel does not define (VBA or add-in
+  functions) freeze to their saved values when the project is removed. It
+  does not remove custom XML, rich data, document properties, printer
+  settings, unused styles, or pivot caches of external data, OLAP cubes,
+  consolidations, or scenarios, so do not promise a copy free of every trace
+  of the removed sheets.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
@@ -103,9 +109,13 @@ Read each file's `changes` before reporting success:
 - `extract`: `keptSheets` and `removedSheets` are names in workbook order;
   `frozenFormulas` counts formulas now holding saved values, and
   `removedDefinedNames` and `removedExternalLinks` what went with the
-  removed sheets. Warnings count formulas frozen for `INDIRECT`, `INDIRECT`
-  left unchecked in conditional formats or validations, and hyperlinks that
-  now lead nowhere, or flag a VBA project that may refer to removed sheets.
+  removed sheets; `removedVbaProject` is true when the source's VBA project
+  was removed. Warnings count formulas frozen for `INDIRECT` or for calling
+  functions of the removed project, such formulas left in conditional
+  formats or validations, hyperlinks that now lead nowhere, and shapes or
+  controls whose macros went with the project; they
+  also flag a removed project, a custom ribbon whose macro buttons no longer
+  work, and a project kept with `--keep-vba` that was not checked.
 
 ## Finish the task
 

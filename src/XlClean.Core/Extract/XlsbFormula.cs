@@ -70,12 +70,14 @@ internal sealed class XlsbTokens
         IReadOnlyList<XlsbSheetToken> sheets,
         IReadOnlyList<XlsbNameToken> names,
         bool callsSheetDependentFunction,
+        int nameCalls,
         uint? sharedRow,
         string? unreadableReason)
     {
         Sheets = sheets;
         Names = names;
         CallsSheetDependentFunction = callsSheetDependentFunction;
+        NameCalls = nameCalls;
         SharedRow = sharedRow;
         UnreadableReason = unreadableReason;
     }
@@ -92,6 +94,14 @@ internal sealed class XlsbTokens
     /// GET.DOCUMENT, NAMES, GET.DEF).
     /// </summary>
     public bool CallsSheetDependentFunction { get; }
+
+    /// <summary>
+    /// Gets the number of calls to function 0x00FF of Ftab (2.5.98.10), a user-defined or future
+    /// function. Excel pushes the function's name first, as a PtgName or PtgNameX, then the
+    /// arguments, then a PtgFuncVar with tab 0x00FF and one more parameter than the arguments
+    /// (Excel 16, 2026-12-14: <c>=MyFunc(1)</c> is PtgName, PtgInt, PtgFuncVar 2 0x00FF).
+    /// </summary>
+    public int NameCalls { get; }
 
     /// <summary>
     /// Gets the row of the anchor cell when the whole formula is one PtgExp (2.5.98.40): the cell
@@ -115,8 +125,9 @@ internal sealed class XlsbTokens
         List<XlsbSheetToken> sheets = [];
         List<XlsbNameToken> names = [];
         bool sheetDependent = false;
+        int nameCalls = 0;
 
-        XlsbTokens Unreadable(string reason) => new([], [], false, null, reason);
+        XlsbTokens Unreadable(string reason) => new([], [], false, 0, null, reason);
 
         if (rgce.Length == 0)
         {
@@ -127,7 +138,7 @@ internal sealed class XlsbTokens
         if (rgce[0] == 0x01)
         {
             return rgce.Length == 5
-                ? new XlsbTokens([], [], false, BinaryPrimitives.ReadUInt32LittleEndian(rgce[1..]), null)
+                ? new XlsbTokens([], [], false, 0, BinaryPrimitives.ReadUInt32LittleEndian(rgce[1..]), null)
                 : Unreadable("a shared-formula token is not the whole formula");
         }
 
@@ -164,8 +175,12 @@ internal sealed class XlsbTokens
                 switch (ptg & 0x1F)
                 {
                     case 0x01:
-                        // PtgFunc (2.5.98.45): iftab (2).
-                        sheetDependent |= IsSheetDependent(BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]));
+                        // PtgFunc (2.5.98.45): iftab (2). 0x00FF takes a variable number of
+                        // parameters, so here it is malformed; it counts as a call by name all the
+                        // same, which can only freeze more.
+                        ushort iftab = BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]);
+                        sheetDependent |= IsSheetDependent(iftab);
+                        nameCalls += iftab == NameCall ? 1 : 0;
                         break;
 
                     case 0x02:
@@ -177,6 +192,7 @@ internal sealed class XlsbTokens
                         }
 
                         sheetDependent |= IsSheetDependent(tab);
+                        nameCalls += tab == NameCall ? 1 : 0;
                         break;
 
                     case 0x03:
@@ -202,7 +218,7 @@ internal sealed class XlsbTokens
             offset += length;
         }
 
-        return new XlsbTokens(sheets.AsReadOnly(), names.AsReadOnly(), sheetDependent, null, null);
+        return new XlsbTokens(sheets.AsReadOnly(), names.AsReadOnly(), sheetDependent, nameCalls, null, null);
     }
 
     /// <summary>
@@ -219,6 +235,9 @@ internal sealed class XlsbTokens
             }
         }
     }
+
+    // Ftab (2.5.98.10): "user-defined function (UDF) or future function".
+    private const int NameCall = 0x00FF;
 
     // Ftab (2.5.98.10): NAMES 0x007A, GET.DEF 0x0091, TEXTREF 0x0093, INDIRECT 0x0094,
     // GET.CELL 0x00B9, GET.DOCUMENT 0x00BC, EVALUATE 0x0101, GET.WORKBOOK 0x010C. SHEET and SHEETS

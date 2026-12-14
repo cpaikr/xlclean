@@ -222,7 +222,7 @@ public sealed class OpenXmlExtractVerifierTests
         ReplacePart(pivotOutput, WorkbookUri, workbook.Replace("cacheId=\"1\"", "cacheId=\"7\"", StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "uses cache 1");
     }
 
@@ -318,7 +318,7 @@ public sealed class OpenXmlExtractVerifierTests
         }
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(linkSource, linkOutput, ["Keep"], CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(linkSource, linkOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "lost 'rIdWeb'");
     }
 
@@ -351,7 +351,7 @@ public sealed class OpenXmlExtractVerifierTests
             StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(tableSource, tableOutput, ["Keep"], CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(tableSource, tableOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "keeps a data table, but other formulas were frozen");
     }
 
@@ -375,7 +375,7 @@ public sealed class OpenXmlExtractVerifierTests
             StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(spillSource, spillOutput, ["Keep"], CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(spillSource, spillOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "uses the spill operator");
     }
 
@@ -401,14 +401,112 @@ public sealed class OpenXmlExtractVerifierTests
             .Replace("cacheId=\"x\"", "cacheId=\"2\"", StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "Pivot table");
     }
 
-    private string ExtractCopy(string input, string name, params string[] sheets)
+    [TestMethod]
+    public void VbaProjectMustBeGoneByDefault()
+    {
+        (string macroSource, string removed, string kept) = MacroOutputs();
+
+        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+
+        // The kept output still has the project, which default mode must have removed.
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: false, CancellationToken.None));
+        StringAssert.Contains(exception.Message, "VBA project was to be removed, but the workbook still relates to one");
+    }
+
+    [TestMethod]
+    public void VbaSignatureLeftBehindIsRejected()
+    {
+        (string macroSource, string removed, _) = MacroOutputs();
+        using (Package package = Package.Open(removed, FileMode.Open, FileAccess.ReadWrite))
+        {
+            PackagePart signature = package.CreatePart(new Uri(ProjectParts[1], UriKind.Relative), "application/vnd.ms-office.vbaProjectSignature");
+            using Stream stream = signature.GetStream(FileMode.Create, FileAccess.Write);
+            stream.Write("vbaProjectSignature"u8);
+        }
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+        StringAssert.Contains(exception.Message, ProjectParts[1]);
+    }
+
+    [TestMethod]
+    public void VbaProjectMustBeKeptByteForByteOnRequest()
+    {
+        (string macroSource, string removed, string kept) = MacroOutputs();
+
+        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+
+        ExtractVerificationException missing = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: true, CancellationToken.None));
+        StringAssert.Contains(missing.Message, VbaProjectUri);
+
+        using (Package package = Package.Open(kept, FileMode.Open, FileAccess.ReadWrite))
+        {
+            using Stream stream = package.GetPart(new Uri(VbaProjectUri, UriKind.Relative)).GetStream(FileMode.Create, FileAccess.Write);
+            stream.Write("other payload"u8);
+        }
+
+        ExtractVerificationException changed = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+        StringAssert.Contains(changed.Message, VbaProjectUri);
+    }
+
+    // A signed macro workbook, its default output, and its --keep-vba output.
+    [TestMethod]
+    public void UserFunctionCallKeptAfterTheProjectWentIsRejected()
+    {
+        string macroSource = Path.Combine(testDirectory, "Udf.xlsm");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>MyFunc(1)</f><v>3</v></c><c r="B1"><f>SUM(1)</f><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Macros()
+            .Save(macroSource);
+        string removed = ExtractCopy(macroSource, "Removed.xlsm", keepVbaProject: false, "Keep");
+        string kept = ExtractCopy(macroSource, "Kept.xlsm", keepVbaProject: true, "Keep");
+
+        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+
+        string sheet = ReadPart(removed, WorksheetUri(0));
+        Assert.Contains("""<c r="A1"><v>3</v></c>""", sheet);
+        ReplacePart(removed, WorksheetUri(0), sheet.Replace("""<c r="A1"><v>3</v></c>""", """<c r="A1"><f>MyFunc(1)</f><v>3</v></c>""", StringComparison.Ordinal));
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+        StringAssert.Contains(exception.Message, "calls a function of the removed VBA project");
+    }
+
+    private (string Source, string Removed, string Kept) MacroOutputs()
+    {
+        string macroSource = Path.Combine(testDirectory, "Macro.xlsm");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>Gone!A1</f><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Macros()
+            .Save(macroSource);
+        AddSignatures(macroSource);
+        string removed = ExtractCopy(macroSource, "Removed.xlsm", keepVbaProject: false, "Keep");
+        string kept = ExtractCopy(macroSource, "Kept.xlsm", keepVbaProject: true, "Keep");
+        Assert.IsFalse(PartExists(removed, VbaProjectUri));
+        Assert.IsTrue(PartExists(kept, VbaProjectUri));
+        return (macroSource, removed, kept);
+    }
+
+    private string ExtractCopy(string input, string name, params string[] sheets) =>
+        ExtractCopy(input, name, keepVbaProject: false, sheets);
+
+    private string ExtractCopy(string input, string name, bool keepVbaProject, params string[] sheets)
     {
         SheetExtractionFileResult result = SheetExtractionEngine
-            .ExtractAsync(new SheetExtractionRequest([input], Path.Combine(testDirectory, Path.GetFileNameWithoutExtension(name)), sheets))
+            .ExtractAsync(new SheetExtractionRequest([input], Path.Combine(testDirectory, Path.GetFileNameWithoutExtension(name)), sheets)
+            {
+                KeepVbaProject = keepVbaProject,
+            })
             .GetAwaiter()
             .GetResult()
             .Files
@@ -420,7 +518,7 @@ public sealed class OpenXmlExtractVerifierTests
     }
 
     private void Verify() =>
-        OpenXmlExtractVerifier.Verify(source, output, KeptSheets, CancellationToken.None);
+        OpenXmlExtractVerifier.Verify(source, output, KeptSheets, keepVbaProject: false, CancellationToken.None);
 
     private void AssertRejected(string messagePart)
     {

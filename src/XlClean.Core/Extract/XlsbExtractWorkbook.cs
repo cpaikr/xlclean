@@ -75,6 +75,7 @@ internal sealed class XlsbExtractWorkbook
 
     private readonly Dictionary<uint, XlsbTable> tablesById;
     private readonly HashSet<int> spillFunctionNames;
+    private readonly HashSet<int> futureFunctionNames;
 
     private XlsbExtractWorkbook(
         PackagePart workbookPart,
@@ -85,7 +86,8 @@ internal sealed class XlsbExtractWorkbook
         IReadOnlyList<XlsbXti> xtis,
         IReadOnlyList<XlsbTable> tables,
         Dictionary<uint, XlsbTable> tablesById,
-        HashSet<int> spillFunctionNames)
+        HashSet<int> spillFunctionNames,
+        HashSet<int> futureFunctionNames)
     {
         WorkbookPart = workbookPart;
         Records = records;
@@ -96,6 +98,7 @@ internal sealed class XlsbExtractWorkbook
         Tables = tables;
         this.tablesById = tablesById;
         this.spillFunctionNames = spillFunctionNames;
+        this.futureFunctionNames = futureFunctionNames;
     }
 
     public PackagePart WorkbookPart { get; }
@@ -217,6 +220,13 @@ internal sealed class XlsbExtractWorkbook
             .Where(pair => pair.name.Scope == WorkbookScope && string.Equals(pair.name.Name, SpillFunction, StringComparison.OrdinalIgnoreCase))
             .Select(pair => pair.index)];
 
+        // Zero-based positions of the workbook-level names of future functions, the only names a
+        // call to function 0x00FF may use without calling a user-defined function.
+        HashSet<int> futureFunctionNames = [.. nameRecords
+            .Select((name, index) => (name, index))
+            .Where(pair => pair.name.Scope == WorkbookScope && ExcelFunctionNames.IsFutureFunction(pair.name.Name))
+            .Select(pair => pair.index)];
+
         XlsbExtractWorkbook workbook = new(
             workbookPart,
             records,
@@ -226,7 +236,8 @@ internal sealed class XlsbExtractWorkbook
             (xtis ?? []).AsReadOnly(),
             tables.AsReadOnly(),
             tablesById,
-            spillFunctionNames);
+            spillFunctionNames,
+            futureFunctionNames);
 
         List<XlsbName> names = [];
         foreach ((int recordIndex, uint _, uint scope, string name, XlsbFormulaSpan formula) in nameRecords)
@@ -255,7 +266,8 @@ internal sealed class XlsbExtractWorkbook
             workbook.Xtis,
             workbook.Tables,
             tablesById,
-            spillFunctionNames);
+            spillFunctionNames,
+            futureFunctionNames);
     }
 
     /// <summary>
@@ -289,7 +301,10 @@ internal sealed class XlsbExtractWorkbook
     }
 
     /// <summary>Builds the taint model for removing <paramref name="removedSheets"/>.</summary>
-    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false)
+    /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
+    /// <param name="spillAnchorsFrozen">Whether every use of the spill operator is tainted.</param>
+    /// <param name="userFunctionsRemoved">Whether the VBA project is removed, so calls to functions Excel does not define freeze.</param>
+    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false, bool userFunctionsRemoved = false)
     {
         List<TableInfo> tables = [];
         foreach (XlsbTable table in Tables)
@@ -306,7 +321,8 @@ internal sealed class XlsbExtractWorkbook
             removedSheets,
             [.. Names.Select(name => name.Info)],
             tables,
-            spillAnchorsFrozen);
+            spillAnchorsFrozen,
+            userFunctionsRemoved);
     }
 
     /// <summary>
@@ -350,6 +366,7 @@ internal sealed class XlsbExtractWorkbook
         }
 
         FormulaReferences.Builder builder = new();
+        int futureFunctionUses = 0;
         foreach (XlsbSheetToken token in tokens.Sheets)
         {
             (XlsbSupportingLinkKind? kind, int first, int last) = ResolveXti(token.Ixti);
@@ -409,11 +426,24 @@ internal sealed class XlsbExtractWorkbook
             {
                 builder.MarkSpill();
             }
+
+            futureFunctionUses += futureFunctionNames.Contains((int)token.NameIndex - 1) ? 1 : 0;
         }
 
         if (tokens.CallsSheetDependentFunction)
         {
             builder.MarkIndirect();
+        }
+
+        // Each call by name uses one name token for its function. Which token a call uses is not
+        // tracked: that needs every built-in function's parameter count. A future-function name
+        // appears only as the function of a call, so more calls than such names means at least
+        // one call is to a function Excel does not define. Fewer cannot hide one. A call through
+        // an expression instead of a name, as when a LAMBDA is called in place, counts as
+        // user-defined, which can only freeze more.
+        if (tokens.NameCalls > futureFunctionUses)
+        {
+            builder.MarkUserFunction();
         }
 
         return builder.Build();

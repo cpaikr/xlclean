@@ -48,6 +48,7 @@ internal static class XlsbSheetExtractor
     public static SheetExtractionEngine.SheetExtractionReport Transform(
         WorkbookFile file,
         IReadOnlyList<string> sheetNames,
+        bool keepVbaProject,
         CancellationToken cancellationToken)
     {
         using Package package = Package.Open(file.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -57,7 +58,10 @@ internal static class XlsbSheetExtractor
 
         SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
         HashSet<int> kept = [.. selection.Kept];
-        ExtractTaintModel model = workbook.CreateModel(selection.Removed);
+
+        // Without the project, a call to a function it may define shows #NAME? after recalculation.
+        bool userFunctionsRemoved = !keepVbaProject && ExtractVbaProject.ProjectRelationships(workbook.WorkbookPart).Any();
+        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved);
         List<FormulaLocation> locations = [];
         HashSet<uint> usedStrings = [];
         long stringReferences = 0;
@@ -66,7 +70,7 @@ internal static class XlsbSheetExtractor
         // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
         if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true);
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved);
             locations.Clear();
             usedStrings.Clear();
             stringReferences = 0;
@@ -87,7 +91,7 @@ internal static class XlsbSheetExtractor
         locations.AddRange(OpenXmlFormulaLocations
             .Scan(package, selection.Kept.Select(sheet => (sheet, workbook.Sheets[sheet].Part!)), model, cancellationToken)
             .Locations);
-        (int hyperlinksToRemovedSheets, int indirectLocations) = CheckLocations(workbook, model, locations);
+        (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) = CheckLocations(workbook, model, locations);
 
         // A what-if data table recalculates from cells that may now be frozen.
         bool anyFrozen = frozenTableFormulas > 0 || plans.Values.Any(plan => plan.FrozenCells > 0);
@@ -106,15 +110,17 @@ internal static class XlsbSheetExtractor
 
         int frozen = 0;
         int frozenForIndirect = 0;
+        int frozenForUserFunctions = 0;
         foreach (int sheet in selection.Kept)
         {
             cancellationToken.ThrowIfCancellationRequested();
             XlsbSheet worksheet = workbook.Sheets[sheet];
             file.ReportWorksheet(worksheet.Name);
-            (int sheetFrozen, int sheetIndirect, bool changed) = RewriteSheet(
+            (int sheetFrozen, int sheetIndirect, int sheetUserFunctions, bool changed) = RewriteSheet(
                 workbook, worksheet, plans[sheet], model, names, stringMap, anyFrozen, file.Path, cancellationToken);
             frozen += sheetFrozen;
             frozenForIndirect += sheetIndirect;
+            frozenForUserFunctions += sheetUserFunctions;
 
             // The binary index holds offsets into the sheet stream; it stays valid only when the
             // stream is byte-identical.
@@ -165,6 +171,13 @@ internal static class XlsbSheetExtractor
             }
         }
 
+        (bool removedVbaProject, IReadOnlyList<string> vbaWarnings) = ExtractVbaProject.Apply(
+            package,
+            workbook.WorkbookPart,
+            selection.Kept.Select(sheet => workbook.Sheets[sheet].Part!),
+            keepVbaProject,
+            selection.Removed.Count > 0,
+            cancellationToken);
         SheetExtractionEngine.DeleteThumbnail(package);
         OpenXmlSheetExtractor.DeleteUnreachableParts(package, reachableBefore);
         OpenXmlSheetExtractor.DropSheetTitles(package);
@@ -174,16 +187,17 @@ internal static class XlsbSheetExtractor
             warnings.Add(SheetExtractionEngine.IndirectWarning(frozenForIndirect));
         }
 
+        if (frozenForUserFunctions > 0)
+        {
+            warnings.Add(SheetExtractionEngine.UserFunctionWarning(frozenForUserFunctions));
+        }
+
         if (hyperlinksToRemovedSheets > 0)
         {
             warnings.Add(SheetExtractionEngine.HyperlinkWarning(hyperlinksToRemovedSheets));
         }
 
-        if (selection.Removed.Count > 0 &&
-            workbook.WorkbookPart.GetRelationshipsByType(OpenXmlExtractWorkbook.VbaProjectRelationship).Any())
-        {
-            warnings.Add(SheetExtractionEngine.MacroWarning());
-        }
+        warnings.AddRange(vbaWarnings);
 
         return new SheetExtractionEngine.SheetExtractionReport(
             new SheetExtractionChanges(
@@ -192,9 +206,11 @@ internal static class XlsbSheetExtractor
                 frozen,
                 removedNames,
                 removedExternalLinks,
-                frozenTableFormulas),
+                frozenTableFormulas,
+                removedVbaProject),
             warnings.AsReadOnly(),
-            indirectLocations);
+            indirectLocations,
+            userFunctionLocations);
     }
 
     /// <summary>
@@ -237,14 +253,16 @@ internal static class XlsbSheetExtractor
     }
 
     // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets and
-    // locations that call INDIRECT or another sheet-dependent function.
-    private static (int Hyperlinks, int IndirectLocations) CheckLocations(
+    // locations that call INDIRECT or another sheet-dependent function, or a function of a removed
+    // VBA project.
+    private static (int Hyperlinks, int IndirectLocations, int UserFunctionLocations) CheckLocations(
         XlsbExtractWorkbook workbook,
         ExtractTaintModel model,
         List<FormulaLocation> locations)
     {
         int hyperlinks = 0;
         int indirect = 0;
+        int userFunctions = 0;
         foreach (FormulaLocation location in locations)
         {
             FormulaTaint taint = model.Classify(location.References, location.Sheet);
@@ -253,6 +271,11 @@ internal static class XlsbSheetExtractor
                 if (taint.CallsIndirect && location.Kind == FormulaLocationKind.Content)
                 {
                     indirect++;
+                }
+
+                if (taint.CallsUserFunction && location.Kind == FormulaLocationKind.Content)
+                {
+                    userFunctions++;
                 }
 
                 continue;
@@ -269,7 +292,7 @@ internal static class XlsbSheetExtractor
                 $"another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
         }
 
-        return (hyperlinks, indirect);
+        return (hyperlinks, indirect, userFunctions);
     }
 
     private static Dictionary<int, SheetPlan> ReadSheets(
@@ -404,7 +427,7 @@ internal static class XlsbSheetExtractor
                         // The range goes with its anchor cell: when that cell is frozen for its
                         // own formula, or shares another cell's formula, the range freezes too.
                         FormulaTaint anchorTaint = cell.Taint ?? (cell.Anchor == anchor ? default : Unreadable);
-                        taint = new FormulaTaint(taint.Tainted || anchorTaint.Tainted, taint.CallsIndirect || anchorTaint.CallsIndirect);
+                        taint = taint.Or(anchorTaint);
 
                         if (!plan.Ranges.TryAdd(anchor, new RangePlan(XlsbExtractRecords.RangeBox(record), taint)))
                         {
@@ -460,7 +483,7 @@ internal static class XlsbSheetExtractor
         return plan;
     }
 
-    private static (int Frozen, int Indirect, bool Changed) RewriteSheet(
+    private static (int Frozen, int Indirect, int UserFunctions, bool Changed) RewriteSheet(
         XlsbExtractWorkbook workbook,
         XlsbSheet sheet,
         SheetPlan plan,
@@ -473,6 +496,7 @@ internal static class XlsbSheetExtractor
     {
         int frozen = 0;
         int indirect = 0;
+        int userFunctions = 0;
         bool changed = RewritePart(sheet.Part!, workbookPath, (reader, output) =>
         {
             bool changed = false;
@@ -541,6 +565,11 @@ internal static class XlsbSheetExtractor
                                 {
                                     indirect++;
                                 }
+
+                                if (taint.CallsUserFunction)
+                                {
+                                    userFunctions++;
+                                }
                             }
                             else
                             {
@@ -605,7 +634,7 @@ internal static class XlsbSheetExtractor
             return changed;
         }, cancellationToken);
 
-        return (frozen, indirect, changed);
+        return (frozen, indirect, userFunctions, changed);
     }
 
     private static void WritePending(Stream output, ref Biff12Record? cellMeta, List<Biff12Record> valueMeta)

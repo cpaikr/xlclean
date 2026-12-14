@@ -127,6 +127,24 @@ public sealed class ExtractTaintModelTests
     }
 
     [TestMethod]
+    public void UserFunctionsFreezeThroughNamesOnlyWhenTheProjectIsRemoved()
+    {
+        DefinedNameInfo[] names = [Name("Udf", "MyFunc(5)"), Name("UsesUdf", "Udf+1"), Name("Plain", "SUM(Jan!A1)")];
+        ExtractTaintModel removed = new(Sheets, [], names, [], userFunctionsRemoved: true);
+        ExtractTaintModel kept = new(Sheets, [], names, []);
+
+        Assert.IsFalse(removed.IsNameTainted(0));
+        Assert.IsFalse(removed.IsNameTainted(1));
+        FormulaTaint throughName = removed.Classify(OpenXmlFormulaScanner.Scan("UsesUdf*2"), 3);
+        Assert.IsFalse(throughName.Tainted);
+        Assert.IsTrue(throughName.CallsUserFunction);
+        Assert.IsTrue(throughName.Freezes);
+        Assert.IsTrue(removed.Classify(OpenXmlFormulaScanner.Scan("MyFunc(1)"), 3).Freezes);
+        Assert.IsFalse(removed.Classify(OpenXmlFormulaScanner.Scan("Plain+SUM(1)"), 3).Freezes);
+        Assert.IsFalse(kept.Classify(OpenXmlFormulaScanner.Scan("UsesUdf*2+MyFunc(1)"), 3).Freezes);
+    }
+
+    [TestMethod]
     public void SelectionKeepsWorkbookOrderAndIgnoresCase()
     {
         SheetSelection selection = SheetSelection.Choose(Workbook(), ["summary", "JAN"]);

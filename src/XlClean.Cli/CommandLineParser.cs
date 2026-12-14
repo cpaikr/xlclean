@@ -7,6 +7,8 @@ using XlClean.Core.Extract;
 
 internal static class CommandLineParser
 {
+    private const string KeepVbaOption = "--keep-vba";
+
     private static readonly Dictionary<string, CliCommand> Commands =
         Enum.GetValues<CliCommand>().ToDictionary(NameOf, StringComparer.Ordinal);
 
@@ -127,7 +129,7 @@ internal static class CommandLineParser
     }
 
     // Every workbook command takes --output and workbooks; only values takes a scope, and only
-    // extract takes sheets.
+    // extract takes sheets and --keep-vba.
     private static CommandLineParseResult ParseCommand(CliCommand command, IReadOnlyList<string> arguments)
     {
         bool allowsScope = command == CliCommand.Values;
@@ -135,6 +137,7 @@ internal static class CommandLineParser
         string? outputDirectory = null;
         int startRow = 1;
         bool startRowWasSet = false;
+        bool keepVbaProject = false;
         List<string> excludedPatterns = [];
         List<string> sheetNames = [];
         List<string> inputPaths = [];
@@ -151,18 +154,20 @@ internal static class CommandLineParser
 
             if (!optionsEnded && TrySplitLongOption(argument, out string option, out string? inlineValue))
             {
-                CommandLineParseResult? failure = ParseLongOption(
-                    command,
-                    allowsScope,
-                    option,
-                    inlineValue,
-                    arguments,
-                    ref index,
-                    ref outputDirectory,
-                    ref startRow,
-                    ref startRowWasSet,
-                    excludedPatterns,
-                    sheetNames);
+                CommandLineParseResult? failure = option == KeepVbaOption
+                    ? SetKeepVbaProject(command, inlineValue, ref keepVbaProject)
+                    : ParseLongOption(
+                        command,
+                        allowsScope,
+                        option,
+                        inlineValue,
+                        arguments,
+                        ref index,
+                        ref outputDirectory,
+                        ref startRow,
+                        ref startRowWasSet,
+                        excludedPatterns,
+                        sheetNames);
                 if (failure is not null)
                 {
                     return failure;
@@ -233,7 +238,8 @@ internal static class CommandLineParser
             outputDirectory,
             startRow,
             excludedPatterns.AsReadOnly(),
-            sheetNames.AsReadOnly()));
+            sheetNames.AsReadOnly(),
+            keepVbaProject));
     }
 
     private static CommandLineParseResult? ParseLongOption(
@@ -280,6 +286,25 @@ internal static class CommandLineParser
             _ => throw new UnreachableException(),
         };
         return error is null ? null : CommandLineParseResult.Failure(command, error);
+    }
+
+    // A flag: extract only, no value, once.
+    private static CommandLineParseResult? SetKeepVbaProject(CliCommand command, string? inlineValue, ref bool keepVbaProject)
+    {
+        string? error = command != CliCommand.Extract
+            ? $"Option '{KeepVbaOption}' applies only to 'xlclean extract'."
+            : inlineValue is not null
+                ? $"Option '{KeepVbaOption}' does not take a value."
+                : keepVbaProject
+                    ? $"Option '{KeepVbaOption}' was provided more than once."
+                    : null;
+        if (error is not null)
+        {
+            return CommandLineParseResult.Failure(command, error);
+        }
+
+        keepVbaProject = true;
+        return null;
     }
 
     private static string? SetOutputDirectory(
@@ -388,12 +413,14 @@ internal static class CommandLineParser
 }
 
 /// <param name="SheetNames">The worksheets extract keeps; empty for other commands.</param>
+/// <param name="KeepVbaProject">Whether extract keeps the VBA project; false for other commands.</param>
 internal sealed record CommandLineOptions(
     IReadOnlyList<string> InputPaths,
     string OutputDirectory,
     int StartRow,
     IReadOnlyList<string> ExcludedSheetNamePatterns,
-    IReadOnlyList<string> SheetNames);
+    IReadOnlyList<string> SheetNames,
+    bool KeepVbaProject);
 
 internal enum CliCommand
 {

@@ -19,10 +19,18 @@ internal sealed record TableInfo(string Name, int Sheet);
 /// It calls <c>INDIRECT</c> or another function whose result depends on the set of sheets,
 /// directly or through a defined name.
 /// </param>
-internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect)
+/// <param name="CallsUserFunction">
+/// The VBA project is removed and the formula calls a function Excel does not define, directly or
+/// through a defined name; after the recalculation the extraction requests it would show #NAME?.
+/// </param>
+internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect, bool CallsUserFunction = false)
 {
     /// <summary>Gets a value indicating whether a cell formula with this taint is frozen.</summary>
-    public bool Freezes => Tainted || CallsIndirect;
+    public bool Freezes => Tainted || CallsIndirect || CallsUserFunction;
+
+    /// <summary>Combines two taints, as for a cell that shares another cell's formula.</summary>
+    public FormulaTaint Or(FormulaTaint other) =>
+        new(Tainted || other.Tainted, CallsIndirect || other.CallsIndirect, CallsUserFunction || other.CallsUserFunction);
 }
 
 /// <summary>
@@ -46,6 +54,11 @@ internal readonly record struct FormulaTaint(bool Tainted, bool CallsIndirect)
 /// names is not tracked: when any anchor on a kept sheet freezes, every use of the spill operator
 /// is tainted, the way every data table freezes when anything freezes.
 /// </para>
+/// <para>
+/// Calls to functions Excel does not define matter only when the VBA project that may define them
+/// is removed. Like INDIRECT they do not taint a defined name: the name stays, and every formula
+/// that uses it freezes.
+/// </para>
 /// </remarks>
 internal sealed class ExtractTaintModel
 {
@@ -55,6 +68,8 @@ internal sealed class ExtractTaintModel
     private readonly Dictionary<string, int> tables = new(StringComparer.OrdinalIgnoreCase);
     private readonly bool[] taintedNames;
     private readonly bool[] indirectNames;
+    private readonly bool[] userFunctionNames;
+    private readonly bool userFunctionsRemoved;
 
     /// <param name="sheetNames">Every sheet of the workbook, in workbook order.</param>
     /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
@@ -64,13 +79,17 @@ internal sealed class ExtractTaintModel
     /// Whether a dynamic-array anchor on a kept sheet is frozen, which taints every use of the
     /// spill operator.
     /// </param>
+    /// <param name="userFunctionsRemoved">
+    /// Whether the VBA project is removed, so a call to a function Excel does not define freezes.
+    /// </param>
     /// <exception cref="InvalidDataException">Two sheets share a name, or a position is out of range.</exception>
     public ExtractTaintModel(
         IReadOnlyList<string> sheetNames,
         IEnumerable<int> removedSheets,
         IReadOnlyList<DefinedNameInfo> names,
         IReadOnlyList<TableInfo> tableInfos,
-        bool spillAnchorsFrozen = false)
+        bool spillAnchorsFrozen = false,
+        bool userFunctionsRemoved = false)
     {
         ArgumentNullException.ThrowIfNull(sheetNames);
         ArgumentNullException.ThrowIfNull(removedSheets);
@@ -79,6 +98,7 @@ internal sealed class ExtractTaintModel
 
         SheetNames = sheetNames;
         SpillAnchorsFrozen = spillAnchorsFrozen;
+        this.userFunctionsRemoved = userFunctionsRemoved;
         for (int index = 0; index < sheetNames.Count; index++)
         {
             if (!sheetPositions.TryAdd(sheetNames[index], index))
@@ -117,6 +137,7 @@ internal sealed class ExtractTaintModel
 
         taintedNames = new bool[names.Count];
         indirectNames = new bool[names.Count];
+        userFunctionNames = new bool[names.Count];
         SpreadNameTaint();
     }
 
@@ -235,7 +256,7 @@ internal sealed class ExtractTaintModel
             changed = false;
             for (int index = 0; index < Names.Count; index++)
             {
-                if (taintedNames[index] && indirectNames[index])
+                if (taintedNames[index] && indirectNames[index] && userFunctionNames[index])
                 {
                     continue;
                 }
@@ -252,6 +273,12 @@ internal sealed class ExtractTaintModel
                     indirectNames[index] = true;
                     changed = true;
                 }
+
+                if (taint.CallsUserFunction && !userFunctionNames[index])
+                {
+                    userFunctionNames[index] = true;
+                    changed = true;
+                }
             }
         }
     }
@@ -260,6 +287,7 @@ internal sealed class ExtractTaintModel
     {
         bool tainted = references.IsUnreadable || references.ReadsExternalWorkbook || (SpillAnchorsFrozen && references.UsesSpill);
         bool indirect = references.CallsIndirect;
+        bool userFunction = userFunctionsRemoved && references.CallsUserFunction;
 
         foreach (SheetSpan span in references.Sheets)
         {
@@ -268,9 +296,10 @@ internal sealed class ExtractTaintModel
 
         foreach (NameReference name in references.Names)
         {
-            (bool nameTainted, bool nameIndirect) = EvaluateName(name, contextSheet);
+            (bool nameTainted, bool nameIndirect, bool nameUserFunction) = EvaluateName(name, contextSheet);
             tainted |= nameTainted;
             indirect |= nameIndirect;
+            userFunction |= nameUserFunction;
         }
 
         foreach (int index in references.NameIndexes)
@@ -283,6 +312,7 @@ internal sealed class ExtractTaintModel
 
             tainted |= taintedNames[index];
             indirect |= indirectNames[index];
+            userFunction |= userFunctionNames[index];
         }
 
         foreach (string table in references.Tables)
@@ -290,7 +320,7 @@ internal sealed class ExtractTaintModel
             tainted |= !tables.TryGetValue(table, out int sheet) || removed[sheet];
         }
 
-        return new FormulaTaint(tainted, indirect);
+        return new FormulaTaint(tainted, indirect, userFunction);
     }
 
     private bool SpanIsTainted(SheetSpan span)
@@ -322,28 +352,31 @@ internal sealed class ExtractTaintModel
         return false;
     }
 
-    private (bool Tainted, bool Indirect) EvaluateName(NameReference name, int? contextSheet)
+    private (bool Tainted, bool Indirect, bool UserFunction) EvaluateName(NameReference name, int? contextSheet)
     {
         if (name.Sheet is { } qualifier && (FindSheet(qualifier) is not int qualifierSheet || removed[qualifierSheet]))
         {
-            return (true, false);
+            return (true, false, false);
         }
 
         if (!namesByName.TryGetValue(name.Name, out List<int>? sameName))
         {
             return name.Sheet is null && tables.TryGetValue(name.Name, out int tableSheet)
-                ? (removed[tableSheet], false)
-                : (false, false);
+                ? (removed[tableSheet], false, false)
+                : (false, false, false);
         }
 
         // A workbook-level definition: any name this identifier could mean.
         if (name.Sheet is null && contextSheet is null && !name.WorkbookLevel)
         {
-            return (sameName.Any(index => taintedNames[index]), sameName.Any(index => indirectNames[index]));
+            return (
+                sameName.Any(index => taintedNames[index]),
+                sameName.Any(index => indirectNames[index]),
+                sameName.Any(index => userFunctionNames[index]));
         }
 
         return ResolveName(name, contextSheet) is int resolved
-            ? (taintedNames[resolved], indirectNames[resolved])
-            : (false, false);
+            ? (taintedNames[resolved], indirectNames[resolved], userFunctionNames[resolved])
+            : (false, false, false);
     }
 }

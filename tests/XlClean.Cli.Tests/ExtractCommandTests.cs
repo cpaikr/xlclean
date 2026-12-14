@@ -22,10 +22,12 @@ public sealed class ExtractCommandTests
         Invocation invocation = await Invoke(["extract", "--help"], UnexpectedExtraction);
 
         Assert.AreEqual(CliApplication.SuccessExitCode, invocation.ExitCode);
-        StringAssert.Contains(invocation.StandardOutput, "xlclean extract --output <directory> --sheet <name> [--sheet <name>]... <workbook>...");
+        StringAssert.Contains(invocation.StandardOutput, "xlclean extract --output <directory> --sheet <name> [--sheet <name>]... [--keep-vba] <workbook>...");
         StringAssert.Contains(invocation.StandardOutput, "-s, --sheet <name>");
+        StringAssert.Contains(invocation.StandardOutput, "    --keep-vba            Keep the VBA project unchanged");
         StringAssert.Contains(invocation.StandardOutput, "frozenFormulas");
         StringAssert.Contains(invocation.StandardOutput, "removedTableFormulaDefinitions");
+        StringAssert.Contains(invocation.StandardOutput, "removedVbaProject");
         StringAssert.Contains(invocation.StandardOutput, "--sheet=<name>");
         StringAssert.Contains(invocation.StandardOutput, "unsupported-workbook-content");
         Assert.DoesNotContain("--start-row", invocation.StandardOutput);
@@ -42,6 +44,9 @@ public sealed class ExtractCommandTests
     [DataRow(new string[] { "extract", "-o", "out", "-s", "Data", "-x", "TF", "Book.xlsx" }, "Option '-x' applies only to 'xlclean values'.")]
     [DataRow(new string[] { "extract", "--sheet", "Data", "Book.xlsx" }, "Required option '--output' was not provided.")]
     [DataRow(new string[] { "extract", "--output", "out", "--sheet", "Data" }, "At least one input workbook is required.")]
+    [DataRow(new string[] { "extract", "-o", "out", "-s", "Data", "--keep-vba", "--keep-vba", "Book.xlsm" }, "Option '--keep-vba' was provided more than once.")]
+    [DataRow(new string[] { "extract", "-o", "out", "-s", "Data", "--keep-vba=yes", "Book.xlsm" }, "Option '--keep-vba' does not take a value.")]
+    [DataRow(new string[] { "extract", "-o", "out", "-s", "Data", "--keep-vba=", "Book.xlsm" }, "Option '--keep-vba' does not take a value.")]
     public async Task MissingOrRepeatedSheetsAreUsageErrors(string[] arguments, string expectedMessage)
     {
         Invocation invocation = await Invoke(arguments, UnexpectedExtraction);
@@ -58,6 +63,8 @@ public sealed class ExtractCommandTests
     [TestMethod]
     [DataRow(new string[] { "values", "-o", "out", "-s", "Data", "Book.xlsx" }, "values", "Option '-s' applies only to 'xlclean extract'.")]
     [DataRow(new string[] { "styles", "-o", "out", "--sheet=Data", "Book.xlsx" }, "styles", "Option '--sheet' applies only to 'xlclean extract'.")]
+    [DataRow(new string[] { "values", "-o", "out", "--keep-vba", "Book.xlsm" }, "values", "Option '--keep-vba' applies only to 'xlclean extract'.")]
+    [DataRow(new string[] { "styles", "--keep-vba", "-o", "out", "Book.xlsm" }, "styles", "Option '--keep-vba' applies only to 'xlclean extract'.")]
     public async Task SheetOptionOnOtherCommandsIsAUsageError(string[] arguments, string command, string expectedMessage)
     {
         Invocation invocation = await Invoke(arguments, UnexpectedExtraction);
@@ -79,7 +86,7 @@ public sealed class ExtractCommandTests
                 "First_시트추출.xlsx",
                 WorkbookFailureKind.None,
                 null,
-                new SheetExtractionChanges(["요약", "Data"], ["Notes"], 3, 2, 1, 4),
+                new SheetExtractionChanges(["요약", "Data"], ["Notes"], 3, 2, 1, 4, RemovedVbaProject: true),
                 ["warning"]),
             new SheetExtractionFileResult(
                 "Second.xlsm",
@@ -104,17 +111,53 @@ public sealed class ExtractCommandTests
         Assert.AreEqual(Path.GetFullPath("out"), captured.OutputDirectory);
         Assert.AreEqual("First.xlsx,-s", string.Join(',', captured.InputPaths));
         Assert.AreEqual("요약,Data", string.Join(',', captured.SheetNames));
+        Assert.IsFalse(captured.KeepVbaProject);
         Assert.AreEqual(
             "{\"ok\":false,\"version\":\"" + CliApplication.Version + "\",\"command\":\"extract\",\"files\":[" +
             "{\"input\":\"First.xlsx\",\"status\":\"converted\",\"output\":\"First_시트추출.xlsx\",\"failure\":null," +
             "\"changes\":{\"keptSheets\":[\"요약\",\"Data\"],\"removedSheets\":[\"Notes\"],\"frozenFormulas\":3," +
-            "\"removedDefinedNames\":2,\"removedExternalLinks\":1,\"removedTableFormulaDefinitions\":4},\"warnings\":[\"warning\"]}," +
+            "\"removedDefinedNames\":2,\"removedExternalLinks\":1,\"removedTableFormulaDefinitions\":4,\"removedVbaProject\":true},\"warnings\":[\"warning\"]}," +
             "{\"input\":\"Second.xlsm\",\"status\":\"failed\",\"output\":null," +
             "\"failure\":{\"kind\":\"invalid-input\",\"message\":\"The workbook has no sheet named 'Data'.\"}," +
             "\"changes\":null,\"warnings\":[]}]," +
             "\"summary\":{\"total\":2,\"succeeded\":1,\"failed\":1,\"canceled\":false},\"error\":null}\n",
             invocation.StandardOutput);
         Assert.AreEqual(string.Empty, invocation.StandardError);
+    }
+
+    [TestMethod]
+    [DataRow(new string[] { "extract", "-o", "out", "--keep-vba", "-s", "Data", "Book.xlsm" }, DisplayName = "before workbooks")]
+    [DataRow(new string[] { "extract", "-o", "out", "-s", "Data", "Book.xlsm", "--keep-vba" }, DisplayName = "after workbooks")]
+    public async Task KeepVbaReachesTheRequest(string[] arguments)
+    {
+        SheetExtractionRequest? captured = null;
+
+        Invocation invocation = await Invoke(arguments, (request, _, _) =>
+        {
+            captured = request;
+            return Task.FromResult(new SheetExtractionBatchResult([]));
+        });
+
+        Assert.AreEqual(CliApplication.SuccessExitCode, invocation.ExitCode, invocation.StandardOutput);
+        Assert.IsNotNull(captured);
+        Assert.IsTrue(captured.KeepVbaProject);
+        Assert.AreEqual("Book.xlsm", string.Join(',', captured.InputPaths));
+    }
+
+    [TestMethod]
+    public async Task KeepVbaAfterTheSeparatorIsAWorkbookPath()
+    {
+        SheetExtractionRequest? captured = null;
+
+        await Invoke(["extract", "-o", "out", "-s", "Data", "--", "--keep-vba"], (request, _, _) =>
+        {
+            captured = request;
+            return Task.FromResult(new SheetExtractionBatchResult([]));
+        });
+
+        Assert.IsNotNull(captured);
+        Assert.IsFalse(captured.KeepVbaProject);
+        Assert.AreEqual("--keep-vba", string.Join(',', captured.InputPaths));
     }
 
     [TestMethod]
@@ -128,7 +171,7 @@ public sealed class ExtractCommandTests
                 "First_시트추출.xlsx",
                 WorkbookFailureKind.None,
                 null,
-                new SheetExtractionChanges(["Data"], [], 0, 0, 0, 0),
+                new SheetExtractionChanges(["Data"], [], 0, 0, 0, 0, RemovedVbaProject: false),
                 []),
         ]);
 
