@@ -8,6 +8,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using XlClean.Core;
 using XlClean.Core.Extract;
+using XlClean.Core.Profiles;
 using XlClean.Update;
 
 internal delegate Task<FormulaRemovalBatchResult> FormulaRemovalConverter(
@@ -25,8 +26,34 @@ internal delegate Task<SheetExtractionBatchResult> SheetExtractor(
     IProgress<WorkbookProgress>? progress,
     CancellationToken cancellationToken);
 
+internal delegate Task<IReadOnlyList<ProfileFileResult<ProfileRunChanges>>> ProfileRunner(
+    ProfileRunRequest request,
+    IProgress<WorkbookProgress>? progress,
+    CancellationToken cancellationToken);
+
+internal delegate Task<IReadOnlyList<ProfileFileResult<IReadOnlyList<CleaningProfile>>>> ProfileLister(
+    ProfileListRequest request,
+    IProgress<WorkbookProgress>? progress,
+    CancellationToken cancellationToken);
+
 /// <summary>Checks for, or installs, the latest release over this executable.</summary>
 internal delegate Task<UpdateCheckResult> UpgradeRunner(bool checkOnly, CancellationToken cancellationToken);
+
+/// <summary>The engine behind each command; tests replace the ones they observe.</summary>
+internal sealed record CommandEngines
+{
+    public FormulaRemovalConverter Values { get; init; } = FormulaRemovalEngine.ConvertAsync;
+
+    public StyleCleanupConverter Styles { get; init; } = StyleCleanupEngine.CleanAsync;
+
+    public SheetExtractor Extract { get; init; } = SheetExtractionEngine.ExtractAsync;
+
+    public ProfileRunner Run { get; init; } = ProfileEngine.RunAsync;
+
+    public ProfileLister Profiles { get; init; } = ProfileEngine.ListAsync;
+
+    public UpgradeRunner Upgrade { get; init; } = CliApplication.RunUpgradeAsync;
+}
 
 internal static class CliApplication
 {
@@ -46,10 +73,12 @@ internal static class CliApplication
           xlclean <command> --help
 
         Commands:
-          values   Replace formulas with their last saved cached values.
-          styles   Remove unused cell styles and formats, and merge identical formats.
-          extract  Keep only the named worksheets; freeze formulas that read the rest.
-          upgrade  Install the latest xlclean release over this executable.
+          values    Replace formulas with their last saved cached values.
+          styles    Remove unused cell styles and formats, and merge identical formats.
+          extract   Keep only the named worksheets; freeze formulas that read the rest.
+          run       Clean each workbook by a named profile from its own _xlclean sheet.
+          profiles  Check each workbook's _xlclean sheet and list its profiles.
+          upgrade   Install the latest xlclean release over this executable.
 
         Options:
           -h, --help     Show this help, or a command's help after its name.
@@ -63,7 +92,8 @@ internal static class CliApplication
           files    One entry per attempted workbook, in request order: input, status
                    ("converted" or "failed"), output (the published path), failure
                    (kind and message), changes (what the command changed, see its
-                   help; null for a failed workbook), warnings.
+                   help; null for a failed workbook), warnings. profiles publishes
+                   nothing; see 'xlclean profiles --help' for its entries.
           summary  total, succeeded, failed, canceled.
           error    Set when the invocation itself failed (kind "usage" or
                    "unexpected"); files is then empty.
@@ -111,7 +141,8 @@ internal static class CliApplication
           Open XML, .xlsb cell records this tool does not know).
 
         Warnings: a workbook with macros lost custom styles a macro might apply by
-        name; the cleaned workbook still exceeds Excel's format limit.
+        name; the cleaned workbook still exceeds Excel's format limit; the output
+        still contains the _xlclean rule sheet.
 
         Run 'xlclean --help' for the output document and exit codes.
 
@@ -212,10 +243,115 @@ internal static class CliApplication
         was removed; shapes or controls on the kept sheets that no longer run
         their macros (count); a custom ribbon whose macro buttons no longer work;
         with --keep-vba, the kept project was not checked and may refer to
-        removed sheets.
+        removed sheets; the output still contains the _xlclean rule sheet.
 
         The tool does not calculate formulas. Recalculate and save workbooks in
         Excel before use.
+
+        Run 'xlclean --help' for the output document and exit codes.
+
+        """;
+
+    private const string RunHelpText =
+        """
+        Clean each workbook by a named profile from the rules it carries in its own
+        _xlclean sheet, and publish one output for each. A profile always extracts,
+        which removes the _xlclean sheet and the VBA project, and then replaces
+        formulas and cleans styles when its rows turn those steps on.
+
+        Usage:
+          xlclean run --profile <name> --output <directory> <workbook>...
+
+        Options:
+              --profile <name>      Required profile; case ignored. Letters, digits,
+                                    '-', and '_'.
+          -o, --output <directory>  Required destination directory.
+          -h, --help                Show this help.
+              --version             Show the version.
+          --                        Treat every later argument as a workbook path.
+
+        Input: .xlsx, .xlsm, and .xlsb workbooks, each with a worksheet named _xlclean
+        (it may be hidden). Each output keeps its input format and is named after the
+        profile, Book_<name>.xlsx, with a number when that name is taken.
+
+        The _xlclean sheet:
+          A1 xlclean, B1 1 (the schema version).
+          Row 2: the headers profile, step, option, value in A:D.
+          From row 3: one setting in each row. Blank rows are skipped, and columns
+          from E on are ignored, so they can hold notes.
+
+          profile   step      option      value
+          client    extract   sheet       Summary
+          client    extract   range       Data!A1:F200
+          client    values
+          client    styles
+          internal  values    start-row   2
+          internal  values    exclude     TF
+
+          extract   sheet <name> and range <sheet>!<area> (repeat for more sheets),
+                    keep-vba yes. Without a sheet or range, every sheet but _xlclean
+                    is kept.
+          values    start-row <number>, exclude <pattern> (repeat for more).
+          styles    No option.
+          A row with a blank option turns its step on with its defaults; so does a
+          row with an option. Each option means what the option of 'xlclean extract'
+          or 'xlclean values' means. Type every rule as text or a number: a formula
+          or anything unrecognized, in any profile, fails the workbook.
+
+        Steps run in the order extract, values, styles on one temporary copy, whatever
+        the order of the rows, and each is verified as its own command verifies it.
+
+        changes: profile (the name as given), extract, values, and styles, each the
+          changes object of that command, or null when the profile does not run it.
+
+        Failure kinds: those of 'xlclean extract', 'xlclean values', and 'xlclean
+          styles'. invalid-input also covers a workbook without an _xlclean sheet or
+          without the profile, and a sheet with anything unrecognized. A workbook
+          'xlclean extract' refuses fails every profile; so does a chart sheet,
+          unless the profile names the sheets to keep.
+
+        Warnings: those of every step the profile ran.
+
+        The tool does not calculate formulas. Recalculate and save workbooks in
+        Excel before use.
+
+        Run 'xlclean profiles --help' to check the rules before a run, and 'xlclean
+        --help' for the output document and exit codes.
+
+        """;
+
+    private const string ProfilesHelpText =
+        """
+        Check the _xlclean sheet of each workbook and list its profiles with their
+        steps and options. Writes no file. See 'xlclean run --help' for the sheet.
+
+        Usage:
+          xlclean profiles <workbook>...
+
+        Options:
+          -h, --help     Show this help.
+              --version  Show the version.
+          --             Treat every later argument as a workbook path.
+
+        Input: .xlsx, .xlsm, and .xlsb workbooks.
+
+        files: each entry has status "valid" or "failed"; output and changes are
+          always null, because nothing is written. It adds profiles, null for a
+          failed workbook: one object for each profile, in the order of their first
+          rows.
+            name     The profile name.
+            extract  sheets (names), ranges (sheet and range), keepVba. With neither
+                     sheets nor ranges, every sheet but _xlclean is kept.
+            values   startRow and exclude (patterns), or null when the step is off.
+            styles   {}, or null when the step is off.
+
+        Failure kinds: invalid-input (no _xlclean sheet, anything in it this tool does
+          not recognize, or a profile that names a missing sheet or keeps only hidden
+          ones), unsupported-workbook-content (a profile keeps a sheet that is not a
+          worksheet), invalid-workbook, file-access, unexpected.
+
+        A valid profile can still fail a run on what its steps find, such as content
+        'xlclean extract' refuses or a formula without a saved value.
 
         Run 'xlclean --help' for the output document and exit codes.
 
@@ -282,6 +418,9 @@ internal static class CliApplication
         Failure kinds: invalid-input, missing-cached-value,
           formula-range-crosses-boundary, invalid-workbook, file-access, unexpected.
 
+        Warnings: manual calculation mode; the output still contains the _xlclean
+        rule sheet.
+
         The tool does not calculate formulas. Recalculate and save workbooks in
         Excel before use.
 
@@ -305,61 +444,7 @@ internal static class CliApplication
         TextWriter standardOutput,
         TextWriter standardError,
         CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments,
-            standardOutput,
-            standardError,
-            FormulaRemovalEngine.ConvertAsync,
-            StyleCleanupEngine.CleanAsync,
-            cancellationToken);
-
-    internal static Task<int> RunAsync(
-        IReadOnlyList<string> arguments,
-        TextWriter standardOutput,
-        TextWriter standardError,
-        FormulaRemovalConverter converter,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments,
-            standardOutput,
-            standardError,
-            converter,
-            StyleCleanupEngine.CleanAsync,
-            cancellationToken);
-
-    internal static Task<int> RunAsync(
-        IReadOnlyList<string> arguments,
-        TextWriter standardOutput,
-        TextWriter standardError,
-        FormulaRemovalConverter converter,
-        StyleCleanupConverter styleCleaner,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments,
-            standardOutput,
-            standardError,
-            converter,
-            styleCleaner,
-            RunUpgradeAsync,
-            cancellationToken);
-
-    internal static Task<int> RunAsync(
-        IReadOnlyList<string> arguments,
-        TextWriter standardOutput,
-        TextWriter standardError,
-        FormulaRemovalConverter converter,
-        StyleCleanupConverter styleCleaner,
-        UpgradeRunner upgrader,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments,
-            standardOutput,
-            standardError,
-            converter,
-            styleCleaner,
-            SheetExtractionEngine.ExtractAsync,
-            upgrader,
-            cancellationToken);
+        RunAsync(arguments, standardOutput, standardError, new CommandEngines(), cancellationToken);
 
     [SuppressMessage(
         "Design",
@@ -369,19 +454,13 @@ internal static class CliApplication
         IReadOnlyList<string> arguments,
         TextWriter standardOutput,
         TextWriter standardError,
-        FormulaRemovalConverter converter,
-        StyleCleanupConverter styleCleaner,
-        SheetExtractor extractor,
-        UpgradeRunner upgrader,
+        CommandEngines engines,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(standardOutput);
         ArgumentNullException.ThrowIfNull(standardError);
-        ArgumentNullException.ThrowIfNull(converter);
-        ArgumentNullException.ThrowIfNull(styleCleaner);
-        ArgumentNullException.ThrowIfNull(extractor);
-        ArgumentNullException.ThrowIfNull(upgrader);
+        ArgumentNullException.ThrowIfNull(engines);
 
         CommandLineParseResult parseResult = CommandLineParser.Parse(arguments);
         if (parseResult.Kind == CommandLineParseKind.Help)
@@ -392,6 +471,8 @@ internal static class CliApplication
                 CliCommand.Values => ValuesHelpText,
                 CliCommand.Styles => StylesHelpText,
                 CliCommand.Extract => ExtractHelpText,
+                CliCommand.Run => RunHelpText,
+                CliCommand.Profiles => ProfilesHelpText,
                 CliCommand.Upgrade => UpgradeHelpText,
                 _ => throw new UnreachableException(),
             };
@@ -429,7 +510,7 @@ internal static class CliApplication
         CliCommand command = parseResult.Command!.Value;
         if (command == CliCommand.Upgrade)
         {
-            return await RunUpgradeCommand(standardOutput, upgrader, parseResult.CheckOnly, cancellationToken)
+            return await RunUpgradeCommand(standardOutput, engines.Upgrade, parseResult.CheckOnly, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -442,22 +523,30 @@ internal static class CliApplication
                 CliCommand.Values => RunValues(
                     new FormulaRemovalRequest(
                         options.InputPaths,
-                        options.OutputDirectory,
+                        options.OutputDirectory!,
                         options.StartRow,
                         options.ExcludedSheetNamePatterns),
-                    converter,
+                    engines.Values,
                     cancellationToken),
                 CliCommand.Styles => RunStyles(
-                    new StyleCleanupRequest(options.InputPaths, options.OutputDirectory),
-                    styleCleaner,
+                    new StyleCleanupRequest(options.InputPaths, options.OutputDirectory!),
+                    engines.Styles,
                     cancellationToken),
                 CliCommand.Extract => RunExtract(
-                    new SheetExtractionRequest(options.InputPaths, options.OutputDirectory, options.SheetNames)
+                    new SheetExtractionRequest(options.InputPaths, options.OutputDirectory!, options.SheetNames)
                     {
                         KeptRanges = options.KeptRanges,
                         KeepVbaProject = options.KeepVbaProject,
                     },
-                    extractor,
+                    engines.Extract,
+                    cancellationToken),
+                CliCommand.Run => RunProfile(
+                    new ProfileRunRequest(options.InputPaths, options.OutputDirectory!, options.ProfileName!),
+                    engines.Run,
+                    cancellationToken),
+                CliCommand.Profiles => ListProfiles(
+                    new ProfileListRequest(options.InputPaths),
+                    engines.Profiles,
                     cancellationToken),
                 _ => throw new UnreachableException(),
             };
@@ -564,7 +653,7 @@ internal static class CliApplication
         return SuccessExitCode;
     }
 
-    private static async Task<UpdateCheckResult> RunUpgradeAsync(bool checkOnly, CancellationToken cancellationToken)
+    internal static async Task<UpdateCheckResult> RunUpgradeAsync(bool checkOnly, CancellationToken cancellationToken)
     {
         using SelfUpdater updater = new(UpdateTarget.ForCurrentProcess(UpdateProduct.Cli, Version));
         return checkOnly
@@ -647,6 +736,38 @@ internal static class CliApplication
             }
         };
 
+    private static Func<Task<IReadOnlyList<FileReport>>> RunProfile(
+        ProfileRunRequest request,
+        ProfileRunner runner,
+        CancellationToken cancellationToken) =>
+        async () =>
+        {
+            try
+            {
+                return ToReports(await runner(request, null, cancellationToken).ConfigureAwait(false));
+            }
+            catch (ProfileBatchCanceledException<ProfileRunChanges> exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new CommandCanceledException(ToReports(exception.Completed), exception);
+            }
+        };
+
+    private static Func<Task<IReadOnlyList<FileReport>>> ListProfiles(
+        ProfileListRequest request,
+        ProfileLister lister,
+        CancellationToken cancellationToken) =>
+        async () =>
+        {
+            try
+            {
+                return ToReports(await lister(request, null, cancellationToken).ConfigureAwait(false));
+            }
+            catch (ProfileBatchCanceledException<IReadOnlyList<CleaningProfile>> exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new CommandCanceledException(ToReports(exception.Completed), exception);
+            }
+        };
+
     private static FileReport[] ToReports(FormulaRemovalBatchResult result) =>
         [.. result.Files.Select(file => new FileReport(
             file.InputPath,
@@ -654,13 +775,12 @@ internal static class CliApplication
             file.FailureKind,
             file.ErrorMessage,
             file.Succeeded
-                ? writer =>
-                {
-                    writer.WriteNumber("removedFormulas", file.RemovedFormulaCount);
-                    writer.WriteNumber("removedTableFormulaDefinitions", file.RemovedTableFormulaDefinitionCount);
-                    writer.WriteNumber("processedSheets", file.ProcessedSheetCount);
-                    writer.WriteNumber("excludedSheets", file.ExcludedSheetCount);
-                }
+                ? writer => WriteValuesChanges(
+                    writer,
+                    file.RemovedFormulaCount,
+                    file.RemovedTableFormulaDefinitionCount,
+                    file.ProcessedSheetCount,
+                    file.ExcludedSheetCount)
                 : null,
             file.Warnings))];
 
@@ -670,14 +790,7 @@ internal static class CliApplication
             file.OutputPath,
             file.FailureKind,
             file.ErrorMessage,
-            file.Changes is { } changes
-                ? writer =>
-                {
-                    WriteBeforeAfter(writer, "cellStyles", changes.CellStylesBefore, changes.CellStylesAfter);
-                    WriteBeforeAfter(writer, "cellFormats", changes.CellFormatsBefore, changes.CellFormatsAfter);
-                    writer.WriteNumber("mergedCellFormats", changes.MergedCellFormats);
-                }
-                : null,
+            file.Changes is { } changes ? writer => WriteStylesChanges(writer, changes) : null,
             file.Warnings))];
 
     private static FileReport[] ToReports(SheetExtractionBatchResult result) =>
@@ -686,30 +799,126 @@ internal static class CliApplication
             file.OutputPath,
             file.FailureKind,
             file.ErrorMessage,
-            file.Changes is { } changes
-                ? writer =>
-                {
-                    WriteNames(writer, "keptSheets", changes.KeptSheets);
-                    WriteNames(writer, "removedSheets", changes.RemovedSheets);
-                    writer.WriteNumber("frozenFormulas", changes.FrozenFormulas);
-                    writer.WriteNumber("removedDefinedNames", changes.RemovedDefinedNames);
-                    writer.WriteNumber("removedExternalLinks", changes.RemovedExternalLinks);
-                    writer.WriteNumber("removedTableFormulaDefinitions", changes.RemovedTableFormulaDefinitions);
-                    writer.WriteBoolean("removedVbaProject", changes.RemovedVbaProject);
-                    writer.WriteStartArray("keptRanges");
-                    foreach (SheetRange range in changes.KeptRanges)
-                    {
-                        writer.WriteStartObject();
-                        writer.WriteString("sheet", range.Sheet);
-                        writer.WriteString("range", range.Range.ToString());
-                        writer.WriteEndObject();
-                    }
-
-                    writer.WriteEndArray();
-                    writer.WriteNumber("removedCells", changes.RemovedCells);
-                }
-                : null,
+            file.Changes is { } changes ? writer => WriteExtractChanges(writer, changes) : null,
             file.Warnings))];
+
+    private static FileReport[] ToReports(IReadOnlyList<ProfileFileResult<ProfileRunChanges>> files) =>
+        [.. files.Select(file => new FileReport(
+            file.InputPath,
+            file.OutputPath,
+            file.FailureKind,
+            file.ErrorMessage,
+            file.Report is { } changes ? writer => WriteRunChanges(writer, changes) : null,
+            file.Warnings))];
+
+    private static FileReport[] ToReports(IReadOnlyList<ProfileFileResult<IReadOnlyList<CleaningProfile>>> files) =>
+        [.. files.Select(file => new FileReport(
+            file.InputPath,
+            null,
+            file.FailureKind,
+            file.ErrorMessage,
+            null,
+            file.Warnings)
+        {
+            Profiles = file.Report,
+        })];
+
+    private static void WriteValuesChanges(
+        Utf8JsonWriter writer,
+        int removedFormulas,
+        int removedTableFormulaDefinitions,
+        int processedSheets,
+        int excludedSheets)
+    {
+        writer.WriteNumber("removedFormulas", removedFormulas);
+        writer.WriteNumber("removedTableFormulaDefinitions", removedTableFormulaDefinitions);
+        writer.WriteNumber("processedSheets", processedSheets);
+        writer.WriteNumber("excludedSheets", excludedSheets);
+    }
+
+    private static void WriteStylesChanges(Utf8JsonWriter writer, StyleCleanupChanges changes)
+    {
+        WriteBeforeAfter(writer, "cellStyles", changes.CellStylesBefore, changes.CellStylesAfter);
+        WriteBeforeAfter(writer, "cellFormats", changes.CellFormatsBefore, changes.CellFormatsAfter);
+        writer.WriteNumber("mergedCellFormats", changes.MergedCellFormats);
+    }
+
+    private static void WriteExtractChanges(Utf8JsonWriter writer, SheetExtractionChanges changes)
+    {
+        WriteNames(writer, "keptSheets", changes.KeptSheets);
+        WriteNames(writer, "removedSheets", changes.RemovedSheets);
+        writer.WriteNumber("frozenFormulas", changes.FrozenFormulas);
+        writer.WriteNumber("removedDefinedNames", changes.RemovedDefinedNames);
+        writer.WriteNumber("removedExternalLinks", changes.RemovedExternalLinks);
+        writer.WriteNumber("removedTableFormulaDefinitions", changes.RemovedTableFormulaDefinitions);
+        writer.WriteBoolean("removedVbaProject", changes.RemovedVbaProject);
+        WriteRanges(writer, "keptRanges", changes.KeptRanges);
+        writer.WriteNumber("removedCells", changes.RemovedCells);
+    }
+
+    // Each step reports what its own command reports, and null when the profile does not run it.
+    private static void WriteRunChanges(Utf8JsonWriter writer, ProfileRunChanges changes)
+    {
+        writer.WriteString("profile", changes.Profile);
+        WriteObjectOrNull(writer, "extract", () => WriteExtractChanges(writer, changes.Extract));
+        WriteObjectOrNull(writer, "values", changes.Values is { } values
+            ? () => WriteValuesChanges(
+                writer,
+                values.RemovedFormulaCount,
+                values.RemovedTableFormulaDefinitionCount,
+                values.ProcessedSheetCount,
+                values.ExcludedSheetCount)
+            : null);
+        WriteObjectOrNull(writer, "styles", changes.Styles is { } styles ? () => WriteStylesChanges(writer, styles) : null);
+    }
+
+    private static void WriteProfile(Utf8JsonWriter writer, CleaningProfile profile)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("name", profile.Name);
+        WriteObjectOrNull(writer, "extract", () =>
+        {
+            WriteNames(writer, "sheets", profile.Extract.Sheets);
+            WriteRanges(writer, "ranges", profile.Extract.Ranges);
+            writer.WriteBoolean("keepVba", profile.Extract.KeepVbaProject);
+        });
+        WriteObjectOrNull(writer, "values", profile.Values is { } values
+            ? () =>
+            {
+                writer.WriteNumber("startRow", values.StartRow);
+                WriteNames(writer, "exclude", values.ExcludedSheetNamePatterns);
+            }
+        : null);
+        WriteObjectOrNull(writer, "styles", profile.CleansStyles ? () => { } : null);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteObjectOrNull(Utf8JsonWriter writer, string name, Action? writeProperties)
+    {
+        if (writeProperties is null)
+        {
+            writer.WriteNull(name);
+            return;
+        }
+
+        writer.WriteStartObject(name);
+        writeProperties();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteRanges(Utf8JsonWriter writer, string name, IReadOnlyList<SheetRange> ranges)
+    {
+        writer.WriteStartArray(name);
+        foreach (SheetRange range in ranges)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("sheet", range.Sheet);
+            writer.WriteString("range", range.Range.ToString());
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
 
     private static void WriteNames(Utf8JsonWriter writer, string name, IReadOnlyList<string> values)
     {
@@ -746,7 +955,7 @@ internal static class CliApplication
             {
                 writer.WriteStartObject();
                 writer.WriteString("input", file.InputPath);
-                writer.WriteString("status", file.Succeeded ? "converted" : "failed");
+                writer.WriteString("status", !file.Succeeded ? "failed" : command == CliCommand.Profiles ? "valid" : "converted");
                 writer.WriteString("output", file.OutputPath);
                 if (file.Succeeded)
                 {
@@ -760,16 +969,11 @@ internal static class CliApplication
                     writer.WriteEndObject();
                 }
 
-                // A failed file published nothing, so it has no changes to report.
-                if (file.WriteChanges is { } writeChanges)
+                // A file that published nothing has no changes to report.
+                WriteObjectOrNull(writer, "changes", file.WriteChanges is { } writeChanges ? () => writeChanges(writer) : null);
+                if (command == CliCommand.Profiles)
                 {
-                    writer.WriteStartObject("changes");
-                    writeChanges(writer);
-                    writer.WriteEndObject();
-                }
-                else
-                {
-                    writer.WriteNull("changes");
+                    WriteProfiles(writer, file.Profiles);
                 }
 
                 writer.WriteStartArray("warnings");
@@ -786,6 +990,23 @@ internal static class CliApplication
             WriteSummary(writer, files.Count, succeeded, files.Count - succeeded, canceled);
             writer.WriteNull("error");
         });
+
+    private static void WriteProfiles(Utf8JsonWriter writer, IReadOnlyList<CleaningProfile>? profiles)
+    {
+        if (profiles is null)
+        {
+            writer.WriteNull("profiles");
+            return;
+        }
+
+        writer.WriteStartArray("profiles");
+        foreach (CleaningProfile profile in profiles)
+        {
+            WriteProfile(writer, profile);
+        }
+
+        writer.WriteEndArray();
+    }
 
     private static Task WriteInvocationError(
         TextWriter output,
@@ -872,7 +1093,7 @@ internal static class CliApplication
 }
 
 /// <summary>One file's outcome as the JSON result reports it, whatever the command.</summary>
-/// <param name="WriteChanges">Writes the command's change counts; null for a failed file.</param>
+/// <param name="WriteChanges">Writes the command's change counts; null for a file that published nothing.</param>
 internal sealed record FileReport(
     string InputPath,
     string? OutputPath,
@@ -882,6 +1103,9 @@ internal sealed record FileReport(
     IReadOnlyList<string> Warnings)
 {
     public bool Succeeded => FailureKind == WorkbookFailureKind.None;
+
+    /// <summary>Gets the profiles of a workbook that was only listed; null for every other command and for a failed file.</summary>
+    public IReadOnlyList<CleaningProfile>? Profiles { get; init; }
 }
 
 /// <summary>Cancellation that keeps the reports of files completed before it.</summary>

@@ -294,6 +294,76 @@ public sealed class ProcessContractTests
     }
 
     [TestMethod]
+    [DataRow("Profiles.xlsx")]
+    [DataRow("Profiles.xlsb")]
+    public async Task RunCleansEachWorkbookByItsOwnProfile(string fixture)
+    {
+        string input = Path.Combine(workingDirectory, fixture);
+        string withoutRules = Path.Combine(workingDirectory, "NoRules.xlsx");
+        string outputDirectory = Path.Combine(workingDirectory, "out");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture), input);
+        CreateWorkbook(withoutRules, cachedValue: "42");
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        ProcessResult result = await Run("run", "--profile", "client", "--output", outputDirectory, withoutRules, input);
+
+        Assert.AreEqual(1, result.ExitCode, result.StandardOutputText);
+        Assert.IsEmpty(result.StandardError);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement root = document.RootElement;
+        Assert.AreEqual("run", root.GetProperty("command").GetString());
+        Assert.AreEqual(
+            "invalid-input",
+            root.GetProperty("files")[0].GetProperty("failure").GetProperty("kind").GetString());
+
+        JsonElement file = root.GetProperty("files")[1];
+        Assert.AreEqual("converted", file.GetProperty("status").GetString());
+        Assert.AreEqual(0, file.GetProperty("warnings").GetArrayLength());
+        JsonElement changes = file.GetProperty("changes");
+        Assert.AreEqual("client", changes.GetProperty("profile").GetString());
+        Assert.AreEqual(9, changes.GetProperty("extract").GetProperty("removedCells").GetInt32());
+        Assert.AreEqual(5, changes.GetProperty("values").GetProperty("removedFormulas").GetInt32());
+        Assert.AreEqual(2, changes.GetProperty("styles").GetProperty("cellStyles").GetProperty("after").GetInt32());
+
+        string output = file.GetProperty("output").GetString()!;
+        Assert.AreEqual($"Profiles_client{Path.GetExtension(fixture)}", Path.GetFileName(output));
+        Assert.AreEqual(output, Directory.GetFileSystemEntries(outputDirectory).Single());
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+
+        // The output no longer holds the rules.
+        ProcessResult again = await Run("profiles", output);
+        Assert.AreEqual(1, again.ExitCode);
+        using JsonDocument listed = ParseSingleDocument(again);
+        StringAssert.Contains(
+            listed.RootElement.GetProperty("files")[0].GetProperty("failure").GetProperty("message").GetString(),
+            "has no '_xlclean' sheet");
+    }
+
+    [TestMethod]
+    [DataRow("Profiles.xlsx")]
+    [DataRow("Profiles.xlsb")]
+    public async Task ProfilesListsTheRulesWithoutWriting(string fixture)
+    {
+        string input = Path.Combine(workingDirectory, fixture);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture), input);
+        byte[] sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(input));
+
+        ProcessResult result = await Run("profiles", input);
+
+        Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
+        Assert.IsEmpty(result.StandardError);
+        using JsonDocument document = ParseSingleDocument(result);
+        JsonElement file = document.RootElement.GetProperty("files")[0];
+        Assert.AreEqual("valid", file.GetProperty("status").GetString());
+        Assert.AreEqual(
+            "Client,internal,plain,macros,스타일",
+            string.Join(',', file.GetProperty("profiles").EnumerateArray().Select(profile => profile.GetProperty("name").GetString())));
+        Assert.AreEqual(2, file.GetProperty("profiles")[1].GetProperty("values").GetProperty("startRow").GetInt32());
+        Assert.AreEqual(input, Directory.GetFileSystemEntries(workingDirectory).Single());
+        CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
+    }
+
+    [TestMethod]
     public async Task UsageErrorsExitTwoWithAStructuredError()
     {
         ProcessResult result = await Run("--no-such-option");

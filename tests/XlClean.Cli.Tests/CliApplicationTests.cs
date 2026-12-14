@@ -502,7 +502,7 @@ public sealed class CliApplicationTests
             arguments,
             standardOutput,
             standardError,
-            converter,
+            new CommandEngines { Values = converter },
             cancellationToken);
         return new Invocation(exitCode, standardOutput.ToString(), standardError.ToString());
     }

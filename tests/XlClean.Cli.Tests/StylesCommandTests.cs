@@ -171,8 +171,7 @@ public sealed class StylesCommandTests
             arguments,
             standardOutput,
             standardError,
-            UnexpectedConversion,
-            cleaner,
+            new CommandEngines { Values = UnexpectedConversion, Styles = cleaner },
             cancellationToken);
         return new Invocation(exitCode, standardOutput.ToString(), standardError.ToString());
     }

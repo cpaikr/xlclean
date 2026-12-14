@@ -300,10 +300,13 @@ public sealed class ExtractCommandTests
             arguments,
             standardOutput,
             standardError,
-            UnexpectedConversion,
-            UnexpectedCleanup,
-            extractor,
-            UnexpectedUpgrade,
+            new CommandEngines
+            {
+                Values = UnexpectedConversion,
+                Styles = UnexpectedCleanup,
+                Extract = extractor,
+                Upgrade = UnexpectedUpgrade,
+            },
             cancellationToken);
         return new Invocation(exitCode, standardOutput.ToString(), standardError.ToString());
     }
