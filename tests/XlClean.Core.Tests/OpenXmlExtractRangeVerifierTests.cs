@@ -168,6 +168,17 @@ public sealed class OpenXmlExtractRangeVerifierTests
     }
 
     [TestMethod]
+    public void RejectsACellSharingAFormulaFromOutsideItsMastersRange()
+    {
+        // Changed in the source too, so the cell comparison sees no difference: C3 now shares a
+        // formula whose master covers only B3.
+        ReplacePart(source, WorksheetUri(0), ReadPart(source, WorksheetUri(0)).Replace("ref=\"B3:C3\"", "ref=\"B3\"", StringComparison.Ordinal));
+        Edit(WorksheetUri(0), "ref=\"B3:C3\"", "ref=\"B3\"");
+
+        AssertRejected("cell 'C3' shares formula 0 but lies outside the range its definition covers");
+    }
+
+    [TestMethod]
     public void RejectsTheKeptRelationshipOfADroppedHyperlink()
     {
         using (Package package = Package.Open(output, FileMode.Open, FileAccess.ReadWrite))

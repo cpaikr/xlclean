@@ -487,6 +487,38 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow(true, DisplayName = "on the limited sheet")]
+    [DataRow(false, DisplayName = "on a sheet without a range, reading the limited one")]
+    public async Task ACellSharingAFormulaFromOutsideItsMastersRangeFreezesTheGroup(bool onLimitedSheet)
+    {
+        // A hand-made file: the master's ref is A1:A2, but B5 shares it too and so reads D5 (or
+        // Data!D5), outside the kept range A1:C10 although the group's hull lies inside.
+        string prefix = onLimitedSheet ? string.Empty : "Data!";
+        string shared =
+            $"""<row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">{prefix}C1</f><v>1</v></c><c r="C1"><v>1</v></c></row>""" +
+            """<row r="2"><c r="A2"><f t="shared" si="0"/><v>2</v></c><c r="C2"><v>2</v></c></row>""" +
+            """<row r="5"><c r="B5"><f t="shared" si="0"/><v>42</v></c><c r="D5"><v>42</v></c></row>""";
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Data", onLimitedSheet ? shared : """<row r="1"><c r="C1"><v>1</v></c></row><row r="5"><c r="D5"><v>42</v></c></row>""")
+            .Sheet("Other", onLimitedSheet ? """<row r="1"><c r="A1"><v>1</v></c></row>""" : shared)
+            .Save(input);
+        string whole = Path.Combine(testDirectory, "Whole.xlsx");
+        File.Copy(input, whole);
+
+        SheetExtractionFileResult limited = await Extract(input, ["Data", "Other"], ("Data", "A1:C10"));
+        SheetExtractionFileResult unlimited = await Extract(whole, ["Data", "Other"]);
+
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        XElement sheet = Root(limited.OutputPath!, WorksheetUri(onLimitedSheet ? 0 : 1));
+        Assert.IsFalse(sheet.Descendants(MainNamespace + "f").Any(), "Every cell of the group is frozen.");
+        Assert.AreEqual("42", Cell(sheet, "B5").Element(MainNamespace + "v")!.Value);
+
+        Assert.AreEqual(WorkbookFailureKind.None, unlimited.FailureKind, unlimited.ErrorMessage);
+        Assert.AreEqual(0, unlimited.Changes!.FrozenFormulas, "Without a range nothing changes.");
+    }
+
+    [TestMethod]
     public async Task AFrozenArrayAnchorFreezesSpillReferences()
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");

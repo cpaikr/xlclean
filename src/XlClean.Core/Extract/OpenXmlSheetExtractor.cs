@@ -20,7 +20,9 @@ using XlClean.Core.Styles;
 /// </para>
 /// <para>
 /// A limited sheet (plans/extract-range.md) is read the same way. Pass 1 also judges each shared
-/// group by the hull of its shifted references, counts the cells outside the kept range, and
+/// group by the hull of its shifted references, and while any sheet is limited, on every kept
+/// sheet, freezes a group with a cell outside its master's <c>ref</c>, which that hull does not
+/// cover. It also counts the cells outside the kept range, and
 /// checks the rest of the worksheet with <see cref="OpenXmlKeptRange"/>; pass 2 drops the rows and
 /// cells outside, the content <see cref="OpenXmlKeptRange"/> drops, and row <c>spans</c> hints
 /// that no longer hold, and sets the dimension to the cells that remain.
@@ -320,7 +322,11 @@ internal static class OpenXmlSheetExtractor
     {
         CellArea? range = model.KeptRange(sheet.Position);
         Dictionary<string, FormulaTaint> masters = new(StringComparer.Ordinal);
+        Dictionary<string, CellArea?> masterAreas = new(StringComparer.Ordinal);
         HashSet<string> children = new(StringComparer.Ordinal);
+
+        // The extent of each group's kept cells, master included, while any sheet is limited.
+        Dictionary<string, CellArea?> sharingCells = new(StringComparer.Ordinal);
         OpenXmlKeptRange.HyperlinkRelationships hyperlinks = new();
 
         using Stream stream = sheet.Part!.GetStream(FileMode.Open, FileAccess.Read);
@@ -400,10 +406,19 @@ internal static class OpenXmlSheetExtractor
                     if (formula.Value.Length > 0)
                     {
                         masters[group] = JudgeSharedGroup(formula, cell, sheet, model, range);
+                        masterAreas[group] = AreaOf(formula);
                     }
                     else
                     {
                         children.Add(group);
+                    }
+
+                    if (model.HasLimitedSheets)
+                    {
+                        // An unplaced cell is recorded as null, which no group range covers.
+                        sharingCells[group] = CellArea.TryParse((string?)cell.Attribute("r"), out CellArea? position) && sharingCells.GetValueOrDefault(group, position) is { } extent
+                            ? extent.Union(position)
+                            : null;
                     }
 
                     break;
@@ -426,9 +441,14 @@ internal static class OpenXmlSheetExtractor
         Dictionary<string, FormulaTaint> frozenGroups = new(StringComparer.Ordinal);
         foreach ((string group, FormulaTaint taint) in masters)
         {
-            if (taint.Freezes)
+            // The group is judged by its range's hull, so a cell sharing it from outside that
+            // range would read past the hull. Excel never writes one; a hand-made file may. It
+            // matters only for kept ranges, so without one nothing changes.
+            bool sharerOutside = sharingCells.TryGetValue(group, out CellArea? extent) &&
+                !(extent is not null && masterAreas[group] is { } area && area.Contains(extent));
+            if (taint.Freezes || sharerOutside)
             {
-                frozenGroups.Add(group, taint);
+                frozenGroups.Add(group, sharerOutside ? taint.Or(new FormulaTaint(Tainted: true, CallsIndirect: false)) : taint);
             }
         }
 

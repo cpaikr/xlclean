@@ -158,7 +158,7 @@ internal static class OpenXmlExtractVerifier
         for (int index = 0; index < keptSource.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            OutputSheetCells cells = new(outputBook.Sheets[index], sourceStringTable, outputStringTable, usedOutputStrings, references, findings);
+            OutputSheetCells cells = new(outputBook.Sheets[index], sourceStringTable, outputStringTable, usedOutputStrings, references, findings, outputRanges.Count > 0);
             if (outputRanges.TryGetValue(index, out CellArea? range))
             {
                 CompareLimitedWorksheet(keptSource[index], cells, range, cancellationToken);
@@ -1070,10 +1070,13 @@ internal static class OpenXmlExtractVerifier
         string[] outputStrings,
         HashSet<int> usedOutputStrings,
         ReferenceChecker references,
-        CellFindings findings)
+        CellFindings findings,
+        bool anySheetLimited)
     {
-        private readonly HashSet<string> masters = new(StringComparer.Ordinal);
+        // The range each group's master gives in its ref attribute, null when it cannot be read.
+        private readonly Dictionary<string, CellArea?> masters = new(StringComparer.Ordinal);
         private readonly HashSet<string> sharers = new(StringComparer.Ordinal);
+        private readonly List<(string Group, string? Reference)> sharingCells = [];
 
         public OpenXmlSheet Sheet => sheet;
 
@@ -1100,12 +1103,22 @@ internal static class OpenXmlExtractVerifier
                 findings.KeptDataTable ??= where;
             }
 
+            CellArea? covered = CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? area) ? area : null;
             if (type == "shared")
             {
-                (formula.Value.Length > 0 ? masters : sharers).Add((string?)formula.Attribute("si") ?? string.Empty);
+                string group = (string?)formula.Attribute("si") ?? string.Empty;
+                if (formula.Value.Length > 0)
+                {
+                    masters[group] = covered;
+                }
+                else
+                {
+                    sharers.Add(group);
+                }
+
+                sharingCells.Add((group, (string?)outputCell.Attribute("r")));
             }
 
-            CellArea? covered = CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? area) ? area : null;
             bool crosses = range is not null && type switch
             {
                 "shared" => formula.Attribute("ref") is not null && (covered is null || !range.Contains(covered)),
@@ -1130,13 +1143,31 @@ internal static class OpenXmlExtractVerifier
             }
         }
 
-        /// <summary>Fails when a cell shares a formula whose definition the output no longer has.</summary>
+        /// <summary>
+        /// Fails when a cell shares a formula whose definition the output no longer has, or, while
+        /// any sheet is limited, lies outside the range its master gives: shared references are
+        /// checked by the hull over that range, which would not cover such a cell.
+        /// </summary>
         public void CheckSharers()
         {
-            if (sharers.FirstOrDefault(group => !masters.Contains(group)) is { } orphan)
+            if (sharers.FirstOrDefault(group => !masters.ContainsKey(group)) is { } orphan)
             {
                 throw new ExtractVerificationException(
                     $"Worksheet '{sheet.Name}' has cells sharing formula {orphan}, whose definition was removed.");
+            }
+
+            if (!anySheetLimited)
+            {
+                return;
+            }
+
+            foreach ((string group, string? reference) in sharingCells)
+            {
+                if (masters[group] is not { } covered || !CellArea.TryParse(reference, out CellArea? cell) || !covered.Contains(cell))
+                {
+                    throw new ExtractVerificationException(
+                        $"Worksheet '{sheet.Name}' cell '{reference}' shares formula {group} but lies outside the range its definition covers.");
+                }
             }
         }
     }
