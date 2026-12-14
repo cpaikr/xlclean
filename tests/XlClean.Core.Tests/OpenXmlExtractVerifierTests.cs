@@ -19,6 +19,8 @@ public sealed class OpenXmlExtractVerifierTests
 
     private static readonly string[] KeptSheets = ["Keep", "Keep2"];
 
+    private static readonly Dictionary<string, CellArea> NoRanges = [];
+
     private string testDirectory = null!;
     private string source = null!;
     private string output = null!;
@@ -222,7 +224,7 @@ public sealed class OpenXmlExtractVerifierTests
         ReplacePart(pivotOutput, WorkbookUri, workbook.Replace("cacheId=\"1\"", "cacheId=\"7\"", StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "uses cache 1");
     }
 
@@ -318,7 +320,7 @@ public sealed class OpenXmlExtractVerifierTests
         }
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(linkSource, linkOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(linkSource, linkOutput, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "lost 'rIdWeb'");
     }
 
@@ -351,7 +353,7 @@ public sealed class OpenXmlExtractVerifierTests
             StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(tableSource, tableOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(tableSource, tableOutput, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "keeps a data table, but other formulas were frozen");
     }
 
@@ -375,7 +377,7 @@ public sealed class OpenXmlExtractVerifierTests
             StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(spillSource, spillOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(spillSource, spillOutput, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "uses the spill operator");
     }
 
@@ -401,7 +403,7 @@ public sealed class OpenXmlExtractVerifierTests
             .Replace("cacheId=\"x\"", "cacheId=\"2\"", StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(pivotSource, pivotOutput, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "Pivot table");
     }
 
@@ -410,11 +412,11 @@ public sealed class OpenXmlExtractVerifierTests
     {
         (string macroSource, string removed, string kept) = MacroOutputs();
 
-        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None).RemovedVbaProject);
 
         // The kept output still has the project, which default mode must have removed.
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "VBA project was to be removed, but the workbook still relates to one");
     }
 
@@ -430,7 +432,7 @@ public sealed class OpenXmlExtractVerifierTests
         }
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, ProjectParts[1]);
     }
 
@@ -439,10 +441,10 @@ public sealed class OpenXmlExtractVerifierTests
     {
         (string macroSource, string removed, string kept) = MacroOutputs();
 
-        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], NoRanges, keepVbaProject: true, CancellationToken.None).RemovedVbaProject);
 
         ExtractVerificationException missing = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: true, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], NoRanges, keepVbaProject: true, CancellationToken.None));
         StringAssert.Contains(missing.Message, VbaProjectUri);
 
         using (Package package = Package.Open(kept, FileMode.Open, FileAccess.ReadWrite))
@@ -452,7 +454,7 @@ public sealed class OpenXmlExtractVerifierTests
         }
 
         ExtractVerificationException changed = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], NoRanges, keepVbaProject: true, CancellationToken.None));
         StringAssert.Contains(changed.Message, VbaProjectUri);
     }
 
@@ -469,15 +471,15 @@ public sealed class OpenXmlExtractVerifierTests
         string removed = ExtractCopy(macroSource, "Removed.xlsm", keepVbaProject: false, "Keep");
         string kept = ExtractCopy(macroSource, "Kept.xlsm", keepVbaProject: true, "Keep");
 
-        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
-        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], keepVbaProject: true, CancellationToken.None));
+        Assert.IsTrue(OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None).RemovedVbaProject);
+        Assert.IsFalse(OpenXmlExtractVerifier.Verify(macroSource, kept, ["Keep"], NoRanges, keepVbaProject: true, CancellationToken.None).RemovedVbaProject);
 
         string sheet = ReadPart(removed, WorksheetUri(0));
         Assert.Contains("""<c r="A1"><v>3</v></c>""", sheet);
         ReplacePart(removed, WorksheetUri(0), sheet.Replace("""<c r="A1"><v>3</v></c>""", """<c r="A1"><f>MyFunc(1)</f><v>3</v></c>""", StringComparison.Ordinal));
 
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], keepVbaProject: false, CancellationToken.None));
+            () => OpenXmlExtractVerifier.Verify(macroSource, removed, ["Keep"], NoRanges, keepVbaProject: false, CancellationToken.None));
         StringAssert.Contains(exception.Message, "calls a function of the removed VBA project");
     }
 
@@ -518,7 +520,7 @@ public sealed class OpenXmlExtractVerifierTests
     }
 
     private void Verify() =>
-        OpenXmlExtractVerifier.Verify(source, output, KeptSheets, keepVbaProject: false, CancellationToken.None);
+        OpenXmlExtractVerifier.Verify(source, output, KeptSheets, NoRanges, keepVbaProject: false, CancellationToken.None);
 
     private void AssertRejected(string messagePart)
     {

@@ -25,7 +25,15 @@ internal sealed record FormulaLocation(
     string Description,
     int Sheet,
     string Text,
-    FormulaReferences References);
+    FormulaReferences References)
+{
+    /// <summary>
+    /// Gets how far the relative coordinates move over the cells the location applies to: none by
+    /// default, a conditional format's or validation's range list, or null when that list cannot
+    /// be read.
+    /// </summary>
+    public ReferenceShift? Shift { get; init; } = ReferenceShift.None;
+}
 
 /// <summary>What the scan of the parts reachable from kept worksheets found.</summary>
 /// <param name="UsedPivotCaches">Pivot cache definition parts that a kept pivot table uses.</param>
@@ -49,6 +57,14 @@ internal sealed record FormulaLocationScan(IReadOnlyList<FormulaLocation> Locati
 /// <para>
 /// Pivot cache calculated fields and items name fields, not cells, so they are not read.
 /// Table formula definitions are cell-like and handled by the transform.
+/// </para>
+/// <para>
+/// The formulas of a conditional format or a validation are relative to its range list, so they
+/// carry its shift (<see cref="ReferenceShift.OverList"/>). On a limited sheet a conditional
+/// format, validation, or hyperlink wholly outside the kept range is dropped by the transform, so
+/// it is not read. A data-consolidation or pivot cache source range is reported as an area of its
+/// sheet; one that cannot be read is reported as a computed range, which taints while any sheet is
+/// limited.
 /// </para>
 /// </remarks>
 internal static class OpenXmlFormulaLocations
@@ -149,8 +165,8 @@ internal static class OpenXmlFormulaLocations
         switch (part.ContentType)
         {
             case WorksheetContentType:
-                ScanWorksheet(part, Add, (description, text, references) =>
-                    locations.Add(new FormulaLocation(FormulaLocationKind.Content, description, sheet, text, references)), cancellationToken);
+                ScanWorksheet(part, model.KeptRange(sheet), (kind, description, text, references, shift) =>
+                    locations.Add(new FormulaLocation(kind, description, sheet, text, references) { Shift = shift }), cancellationToken);
                 break;
 
             case DrawingContentType or ChartShapesContentType:
@@ -225,100 +241,138 @@ internal static class OpenXmlFormulaLocations
         }
     }
 
+    // Reads each top-level child but the cells whole; they are small next to sheetData.
     private static void ScanWorksheet(
         PackagePart part,
-        Action<FormulaLocationKind, string, string> add,
-        Action<string, string, FormulaReferences> addReferences,
+        CellArea? keptRange,
+        Action<FormulaLocationKind, string, string, FormulaReferences, ReferenceShift?> add,
         CancellationToken cancellationToken)
     {
         using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
-        List<string> ancestors = [];
-        long elements = 0;
         reader.MoveToContent();
-        while (!reader.EOF)
+        reader.Read();
+        while (!reader.EOF && reader.Depth >= 1)
         {
-            if (reader.NodeType == XmlNodeType.EndElement)
-            {
-                ancestors.RemoveAt(ancestors.Count - 1);
-                reader.Read();
-                continue;
-            }
-
             if (reader.NodeType != XmlNodeType.Element)
             {
                 reader.Read();
                 continue;
             }
 
-            if (++elements % 4096 == 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-
-            string namespaceName = reader.NamespaceURI;
-            string localName = reader.LocalName;
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Cell formulas are the transform's.
-            if (namespaceName == MainNamespace && localName == "sheetData")
+            if (reader.NamespaceURI == MainNamespace && reader.LocalName == "sheetData")
             {
                 reader.Skip();
                 continue;
             }
 
-            if (namespaceName == MainNamespace)
+            ScanWorksheetContent((XElement)XNode.ReadFrom(reader), part, keptRange, add);
+        }
+    }
+
+    private static void ScanWorksheetContent(
+        XElement content,
+        PackagePart part,
+        CellArea? keptRange,
+        Action<FormulaLocationKind, string, string, FormulaReferences, ReferenceShift?> add)
+    {
+        XNamespace main = MainNamespace;
+        foreach (XElement element in content.DescendantsAndSelf())
+        {
+            (bool dropped, ReferenceShift? shift) = Placement(element, keptRange);
+            if (dropped)
             {
-                switch (localName)
+                continue;
+            }
+
+            void Add(FormulaLocationKind kind, string description, string text) =>
+                add(kind, description, text, OpenXmlFormulaScanner.Scan(text), shift);
+
+            if (element.Name.Namespace == main)
+            {
+                switch (element.Name.LocalName)
                 {
-                    case "cfvo" when reader.GetAttribute("val") is { Length: > 0 } threshold:
-                        add(FormulaLocationKind.Content, "conditional format", threshold);
+                    case "cfvo" when (string?)element.Attribute("val") is { Length: > 0 } threshold:
+                        Add(FormulaLocationKind.Content, "conditional format", threshold);
                         break;
                     case "controlPr":
                         foreach (string attribute in new[] { "linkedCell", "listFillRange" })
                         {
-                            if (reader.GetAttribute(attribute) is { Length: > 0 } link)
+                            if ((string?)element.Attribute(attribute) is { Length: > 0 } link)
                             {
-                                add(FormulaLocationKind.Content, "form control", link);
+                                Add(FormulaLocationKind.Content, "form control", link);
                             }
                         }
 
                         break;
-                    case "oleObject" when reader.GetAttribute("link") is { Length: > 0 } link:
-                        add(FormulaLocationKind.Content, "linked object", link);
+                    case "oleObject" when (string?)element.Attribute("link") is { Length: > 0 } link:
+                        Add(FormulaLocationKind.Content, "linked object", link);
                         break;
-                    case "hyperlink" when reader.GetAttribute("location") is { Length: > 0 } location &&
-                        !HasExternalTarget(part, reader.GetAttribute("id", OpenXmlExtractWorkbook.RelationshipNamespace)):
-                        add(FormulaLocationKind.Hyperlink, "hyperlink", location);
+                    case "hyperlink" when (string?)element.Attribute("location") is { Length: > 0 } location &&
+                        !HasExternalTarget(part, (string?)element.Attribute(OpenXmlExtractWorkbook.Relationships + "id")):
+                        Add(FormulaLocationKind.Hyperlink, "hyperlink", location);
                         break;
                     case "dataRef":
-                        addReferences(
+                        add(
+                            FormulaLocationKind.Content,
                             "data consolidation reference",
-                            reader.GetAttribute("sheet") ?? reader.GetAttribute("name") ?? string.Empty,
-                            DataConsolidationReference(reader));
+                            (string?)element.Attribute("sheet") ?? (string?)element.Attribute("name") ?? string.Empty,
+                            DataConsolidationReference(element),
+                            ReferenceShift.None);
+                        break;
+                    case "formula" or "formula1" or "formula2":
+                        Add(FormulaLocationKind.Content, DescribeFormula(element), element.Value);
                         break;
                 }
             }
-
-            bool formulaText =
-                (namespaceName == MainNamespace && localName is "formula" or "formula1" or "formula2") ||
-                (namespaceName == ExcelMainNamespace && localName == "f");
-            if (formulaText)
+            else if (element.Name == XName.Get("f", ExcelMainNamespace))
             {
-                string description = DescribeFormula(ancestors);
-                add(FormulaLocationKind.Content, description, reader.ReadElementContentAsString());
-                continue;
+                Add(FormulaLocationKind.Content, DescribeFormula(element), element.Value);
             }
+        }
+    }
 
-            if (reader.IsEmptyElement)
+    // Whether the nearest conditional format, validation, or hyperlink around an element is
+    // dropped because it lies wholly outside a limited sheet's kept range, and the shift of the
+    // formulas a conditional format or validation holds.
+    private static (bool Dropped, ReferenceShift? Shift) Placement(XElement element, CellArea? keptRange)
+    {
+        XNamespace main = MainNamespace;
+        XNamespace x14 = OpenXmlKeptRange.X14Namespace;
+        XNamespace xm = OpenXmlKeptRange.XmNamespace;
+        foreach (XElement owner in element.AncestorsAndSelf())
+        {
+            string? positions;
+            if (owner.Name == main + "conditionalFormatting" || owner.Name == main + "dataValidation")
             {
-                reader.Read();
+                positions = (string?)owner.Attribute("sqref");
+            }
+            else if (owner.Name == x14 + "conditionalFormatting" || owner.Name == x14 + "dataValidation")
+            {
+                positions = owner.Element(xm + "sqref")?.Value;
+            }
+            else if (owner.Name == main + "hyperlink")
+            {
+                positions = (string?)owner.Attribute("ref");
             }
             else
             {
-                ancestors.Add(localName);
-                reader.Read();
+                continue;
             }
+
+            if (!CellArea.TryParseList(positions, out IReadOnlyList<CellArea>? areas))
+            {
+                return (false, null);
+            }
+
+            bool dropped = keptRange is not null && OpenXmlKeptRange.IsWhollyOutside(areas, keptRange);
+            return (dropped, owner.Name == main + "hyperlink" ? ReferenceShift.None : ReferenceShift.OverList(areas));
         }
+
+        return (false, ReferenceShift.None);
     }
 
     /// <summary>
@@ -349,11 +403,11 @@ internal static class OpenXmlFormulaLocations
             (ranges[0].Attribute("sheet") is not null || ranges[0].Attribute("name") is not null);
     }
 
-    private static string DescribeFormula(List<string> ancestors)
+    private static string DescribeFormula(XElement formula)
     {
-        for (int index = ancestors.Count - 1; index >= 0; index--)
+        foreach (XElement ancestor in formula.Ancestors())
         {
-            switch (ancestors[index])
+            switch (ancestor.Name.LocalName)
             {
                 case "sparklineGroup" or "sparkline":
                     return "sparkline";
@@ -367,22 +421,22 @@ internal static class OpenXmlFormulaLocations
         return "formula";
     }
 
-    private static FormulaReferences DataConsolidationReference(XmlReader reader)
+    private static FormulaReferences DataConsolidationReference(XElement dataRef)
     {
         FormulaReferences.Builder references = new();
-        if (reader.GetAttribute("id", OpenXmlExtractWorkbook.RelationshipNamespace) is not null)
+        if (dataRef.Attribute(OpenXmlExtractWorkbook.Relationships + "id") is not null)
         {
             references.MarkExternal();
             return references.Build();
         }
 
-        if (reader.GetAttribute("sheet") is { } sheet)
+        if ((string?)dataRef.Attribute("sheet") is { } sheet)
         {
-            references.AddSheet(new SheetSpan(sheet, null));
+            AddSheetRange(references, sheet, (string?)dataRef.Attribute("ref"));
             return references.Build();
         }
 
-        if (reader.GetAttribute("name") is { } name)
+        if ((string?)dataRef.Attribute("name") is { } name)
         {
             references.AddName(new NameReference(null, name));
             return references.Build();
@@ -534,7 +588,7 @@ internal static class OpenXmlFormulaLocations
             }
             else if ((string?)range.Attribute("sheet") is { } sheet)
             {
-                references.AddSheet(new SheetSpan(sheet, null));
+                AddSheetRange(references, sheet, (string?)range.Attribute("ref"));
                 described.Add($"{sheet}!{(string?)range.Attribute("ref")}");
             }
             else if ((string?)range.Attribute("name") is { } name && model.HasNameOrTable(name))
@@ -551,6 +605,22 @@ internal static class OpenXmlFormulaLocations
         return any
             ? (string.Join(", ", described), references.Build())
             : ($"cache source '{type}'", FormulaReferences.Unreadable);
+    }
+
+    // A sheet and the range of it a source reads, stored apart; a range that cannot be read has
+    // an unknown extent.
+    private static void AddSheetRange(FormulaReferences.Builder references, string sheet, string? range)
+    {
+        SheetSpan span = new(sheet, null);
+        references.AddSheet(span);
+        if (CellArea.TryParse(range, out CellArea? area))
+        {
+            references.AddArea(AreaReference.Fixed(span, area));
+        }
+        else
+        {
+            references.MarkComputedRange();
+        }
     }
 
     // Streams to the cache source, so cached items and fields of a large cache are not loaded.

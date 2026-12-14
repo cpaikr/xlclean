@@ -19,6 +19,13 @@ using XlClean.Core.Styles;
 /// worksheet is written back as read.
 /// </para>
 /// <para>
+/// A limited sheet (plans/extract-range.md) is read the same way. Pass 1 also judges each shared
+/// group by the hull of its shifted references, counts the cells outside the kept range, and
+/// checks the rest of the worksheet with <see cref="OpenXmlKeptRange"/>; pass 2 drops the rows and
+/// cells outside, the content <see cref="OpenXmlKeptRange"/> drops, and row <c>spans</c> hints
+/// that no longer hold, and sets the dimension to the cells that remain.
+/// </para>
+/// <para>
 /// Locations outside the cells, table formula definitions, and every kept sheet's shared formulas
 /// are judged before the first part changes, because some decisions need the whole workbook: a
 /// data table is frozen when anything else is, and every use of the spill operator is frozen when
@@ -49,6 +56,7 @@ internal static class OpenXmlSheetExtractor
     public static SheetExtractionEngine.SheetExtractionReport Transform(
         WorkbookFile file,
         IReadOnlyList<string> sheetNames,
+        IReadOnlyDictionary<string, CellArea> keptRanges,
         bool keepVbaProject,
         CancellationToken cancellationToken)
     {
@@ -57,12 +65,12 @@ internal static class OpenXmlSheetExtractor
         OpenXmlExtractWorkbook workbook = OpenXmlExtractWorkbook.Read(package);
         RejectUnsupportedParts(package, workbook);
 
-        SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
+        SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames, keptRanges);
         HashSet<int> kept = [.. selection.Kept];
 
         // Without the project, a call to a function it may define shows #NAME? after recalculation.
         bool userFunctionsRemoved = !keepVbaProject && ExtractVbaProject.ProjectRelationships(workbook.WorkbookPart).Any();
-        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved);
+        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved, keptRanges: selection.KeptRanges);
 
         PackagePart? sharedStrings = OpenXmlStyleReader
             .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
@@ -74,10 +82,15 @@ internal static class OpenXmlSheetExtractor
         // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
         if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved);
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved, selection.KeptRanges);
             usedStrings.Clear();
             stringReferences = 0;
             plans = ReadSheets(workbook, selection, model, usedStrings, ref stringReferences, cancellationToken);
+        }
+
+        foreach ((int sheet, CellArea range) in selection.KeptRanges)
+        {
+            OpenXmlKeptRange.CheckParts(workbook.Sheets[sheet].Part!, range, workbook.Sheets[sheet].Name);
         }
 
         (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) =
@@ -86,6 +99,7 @@ internal static class OpenXmlSheetExtractor
         TableRewrite[] tableRewrites = [.. workbook.Tables
             .Where(table => kept.Contains(table.Sheet))
             .Select(table => PlanTable(table, model))];
+        int removedCells = plans.Values.Sum(plan => plan.Limit?.RemovedCells ?? 0);
         int removedTableFormulas = tableRewrites.Sum(table => table.Removed);
 
         // A what-if data table recalculates on load from cells that may now be frozen.
@@ -118,6 +132,13 @@ internal static class OpenXmlSheetExtractor
             frozen += sheetFrozen;
             frozenForIndirect += sheetIndirect;
             frozenForUserFunctions += sheetUserFunctions;
+            if (plans[sheet].Limit is { } limit)
+            {
+                foreach (string relationship in limit.Hyperlinks.ToDelete)
+                {
+                    worksheet.Part!.DeleteRelationship(relationship);
+                }
+            }
         }
 
         foreach (TableRewrite table in tableRewrites.Where(table => table.Removed > 0))
@@ -139,7 +160,7 @@ internal static class OpenXmlSheetExtractor
         }
 
         (int removedNames, int removedExternalLinks) = RewriteWorkbookPart(workbook, model, selection, usedPivotCaches);
-        if (selection.Removed.Count > 0 || frozen > 0 || removedTableFormulas > 0 || removedNames > 0 || removedExternalLinks > 0)
+        if (selection.Removed.Count > 0 || frozen > 0 || removedTableFormulas > 0 || removedNames > 0 || removedExternalLinks > 0 || removedCells > 0)
         {
             RequestFullCalculation(workbook);
         }
@@ -181,7 +202,13 @@ internal static class OpenXmlSheetExtractor
                 removedNames,
                 removedExternalLinks,
                 removedTableFormulas,
-                removedVbaProject),
+                removedVbaProject)
+            {
+                KeptRanges = Array.AsReadOnly([.. selection.Kept
+                    .Where(selection.KeptRanges.ContainsKey)
+                    .Select(sheet => new SheetRange(workbook.Sheets[sheet].Name, selection.KeptRanges[sheet]))]),
+                RemovedCells = removedCells,
+            },
             warnings.AsReadOnly(),
             indirectLocations,
             userFunctionLocations);
@@ -236,7 +263,7 @@ internal static class OpenXmlSheetExtractor
         int userFunctions = 0;
         foreach (FormulaLocation location in scan.Locations)
         {
-            FormulaTaint taint = model.Classify(location.References, location.Sheet);
+            FormulaTaint taint = model.Classify(location.References, location.Sheet, location.Shift);
             if (!taint.Tainted)
             {
                 if (taint.CallsIndirect && location.Kind == FormulaLocationKind.Content)
@@ -260,7 +287,7 @@ internal static class OpenXmlSheetExtractor
 
             throw ExtractFailureException.Unsupported(
                 $"Sheet '{workbook.Sheets[location.Sheet].Name}' has a {location.Description} that reads a removed sheet, " +
-                $"another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
+                $"a cell outside a kept range, another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
         }
 
         usedPivotCaches = scan.UsedPivotCaches;
@@ -291,8 +318,10 @@ internal static class OpenXmlSheetExtractor
         ref long stringReferences,
         CancellationToken cancellationToken)
     {
+        CellArea? range = model.KeptRange(sheet.Position);
         Dictionary<string, FormulaTaint> masters = new(StringComparer.Ordinal);
         HashSet<string> children = new(StringComparer.Ordinal);
+        OpenXmlKeptRange.HyperlinkRelationships hyperlinks = new();
 
         using Stream stream = sheet.Part!.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
@@ -304,10 +333,25 @@ internal static class OpenXmlSheetExtractor
         }
 
         long cells = 0;
+        int removedCells = 0;
+        int row = 0;
+        CellArea? keptExtent = null;
         bool freezesAny = false;
         bool freezesArrayAnchor = false;
         while (!reader.EOF)
         {
+            if (range is not null && IsLimitedContent(reader))
+            {
+                // Checked now so a file that fails changes nothing; pass 2 applies it again.
+                OpenXmlKeptRange.Apply((XElement)XNode.ReadFrom(reader), range, sheet.Name, null, hyperlinks);
+                continue;
+            }
+
+            if (range is not null && IsRow(reader))
+            {
+                row = RowNumber(reader, sheet.Name);
+            }
+
             if (!IsCell(reader))
             {
                 reader.Read();
@@ -320,13 +364,31 @@ internal static class OpenXmlSheetExtractor
             }
 
             XElement cell = (XElement)XNode.ReadFrom(reader);
+            XElement? formula = cell.Element(Main + "f");
+            if (range is not null)
+            {
+                (int cellRow, int column) = CellPosition(cell, row, sheet.Name);
+                if (!range.Contains(cellRow, column))
+                {
+                    removedCells++;
+
+                    // A deleted array anchor whose range reaches inside counts as frozen, which
+                    // only freezes more spill references.
+                    freezesArrayAnchor |= formula is not null && (string?)formula.Attribute("t") == "array" &&
+                        !(AreaOf(formula) is { } array && !range.Intersects(array));
+                    continue;
+                }
+
+                keptExtent = keptExtent?.Union(CellArea.Cell(cellRow, column)) ?? CellArea.Cell(cellRow, column);
+            }
+
             if ((string?)cell.Attribute("t") == "s")
             {
                 usedStrings.Add(SharedStringIndex(cell, sheet.Name));
                 stringReferences++;
             }
 
-            if (cell.Element(Main + "f") is not { } formula)
+            if (formula is null)
             {
                 continue;
             }
@@ -337,7 +399,7 @@ internal static class OpenXmlSheetExtractor
                     string group = SharedGroup(formula, cell, sheet.Name);
                     if (formula.Value.Length > 0)
                     {
-                        masters[group] = model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position);
+                        masters[group] = JudgeSharedGroup(formula, cell, sheet, model, range);
                     }
                     else
                     {
@@ -346,13 +408,15 @@ internal static class OpenXmlSheetExtractor
 
                     break;
 
+                // Frozen when anything else is, decided in pass 2; here only a range crossing it.
                 case "dataTable":
+                    freezesAny |= range is not null && !OpenXmlKeptRange.DataTableInside(formula, range);
                     break;
 
                 // Only whether anything freezes, and whether an array anchor does, is needed here;
                 // pass 2 judges each cell again.
                 default:
-                    bool freezes = model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position).Freezes;
+                    bool freezes = Judge(formula, sheet, model, range).Freezes;
                     freezesAny |= freezes;
                     freezesArrayAnchor |= freezes && (string?)formula.Attribute("t") == "array";
                     break;
@@ -368,13 +432,79 @@ internal static class OpenXmlSheetExtractor
             }
         }
 
-        // A cell that shares a formula nobody defines cannot be read, so it is frozen.
+        // A kept cell that shares a formula nobody defines, or whose definition lies outside the
+        // kept range, cannot be read, so it is frozen.
         foreach (string group in children.Where(group => !masters.ContainsKey(group)))
         {
             frozenGroups.Add(group, new FormulaTaint(Tainted: true, CallsIndirect: false));
         }
 
-        return new SheetPlan(frozenGroups, freezesAny || frozenGroups.Count > 0, freezesArrayAnchor);
+        return new SheetPlan(
+            frozenGroups,
+            freezesAny || frozenGroups.Count > 0,
+            freezesArrayAnchor,
+            range is null ? null : new LimitedSheetPlan(range, keptExtent, removedCells, hyperlinks));
+    }
+
+    // A shared group is judged by its defining formula shifted over the group's range. On a
+    // limited sheet a group whose range is not fully inside freezes, since its definition or
+    // some of its cells go. A range or defining cell that cannot be read leaves the shift unknown.
+    private static FormulaTaint JudgeSharedGroup(XElement formula, XElement cell, OpenXmlSheet sheet, ExtractTaintModel model, CellArea? range)
+    {
+        CellArea? group = AreaOf(formula);
+        if (range is not null && (group is null || !range.Contains(group)))
+        {
+            return new FormulaTaint(Tainted: true, CallsIndirect: false);
+        }
+
+        ReferenceShift? shift = group is not null && CellArea.TryParse((string?)cell.Attribute("r"), out CellArea? anchor)
+            ? ReferenceShift.Over(group, anchor.FirstRow, anchor.FirstColumn)
+            : null;
+        return model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position, shift);
+    }
+
+    // A formula that is not shared. On a limited sheet an array formula freezes when its range is
+    // not fully inside.
+    private static FormulaTaint Judge(XElement formula, OpenXmlSheet sheet, ExtractTaintModel model, CellArea? range)
+    {
+        FormulaTaint taint = model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position);
+        bool arrayCrosses = range is not null && (string?)formula.Attribute("t") == "array" &&
+            !(AreaOf(formula) is { } array && range.Contains(array));
+        return arrayCrosses ? taint.Or(new FormulaTaint(Tainted: true, CallsIndirect: false)) : taint;
+    }
+
+    // The range a shared, array, or data-table formula covers, from its ref attribute.
+    private static CellArea? AreaOf(XElement formula) =>
+        CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? area) ? area : null;
+
+    // A top-level worksheet child other than sheetData, which a limited sheet reads whole.
+    private static bool IsLimitedContent(XmlReader reader) =>
+        reader.NodeType == XmlNodeType.Element && reader.Depth == 1 &&
+        !(reader.LocalName == "sheetData" && reader.NamespaceURI == Main.NamespaceName);
+
+    private static bool IsRow(XmlReader reader) =>
+        reader.NodeType == XmlNodeType.Element &&
+        reader.LocalName == "row" &&
+        reader.NamespaceURI == Main.NamespaceName;
+
+    // A limited sheet places rows and cells by their references, which Excel always writes; one
+    // left implicit fails rather than be guessed.
+    private static int RowNumber(XmlReader reader, string sheetName) =>
+        int.TryParse(reader.GetAttribute("r"), NumberStyles.None, CultureInfo.InvariantCulture, out int row) && row is >= 1 and <= CellArea.MaximumRow
+            ? row
+            : throw ExtractFailureException.Unsupported($"Sheet '{sheetName}' has a row without a readable number, so it cannot be limited to a range.");
+
+    private static (int Row, int Column) CellPosition(XElement cell, int row, string sheetName)
+    {
+        if (!CellArea.TryParse((string?)cell.Attribute("r"), out CellArea? position) || position.FirstRow != position.LastRow ||
+            position.FirstColumn != position.LastColumn)
+        {
+            throw ExtractFailureException.Unsupported($"Sheet '{sheetName}' has a cell without a readable reference, so it cannot be limited to a range.");
+        }
+
+        return position.FirstRow == row
+            ? (position.FirstRow, position.FirstColumn)
+            : throw new InvalidDataException($"Worksheet '{sheetName}', cell '{(string?)cell.Attribute("r")}' is not in row {row}, which holds it.");
     }
 
     private static (int Frozen, int Indirect, int UserFunctions) RewriteSheet(
@@ -389,15 +519,46 @@ internal static class OpenXmlSheetExtractor
         int frozen = 0;
         int indirect = 0;
         int userFunctions = 0;
+        LimitedSheetPlan? limit = plan.Limit;
         OpenXmlPartXml.Rewrite(sheet.Part!, workbookPath, (reader, writer) =>
         {
             long nodes = 0;
+            int row = 0;
             bool hasNode = true;
             while (hasNode)
             {
                 if (++nodes % 4096 == 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (limit is not null && IsLimitedContent(reader))
+                {
+                    XElement? content = OpenXmlKeptRange.Apply(
+                        (XElement)XNode.ReadFrom(reader),
+                        limit.Range,
+                        sheet.Name,
+                        limit.KeptExtent,
+                        new OpenXmlKeptRange.HyperlinkRelationships());
+                    content?.WriteTo(writer);
+                    hasNode = !reader.EOF;
+                    continue;
+                }
+
+                if (limit is not null && IsRow(reader))
+                {
+                    row = RowNumber(reader, sheet.Name);
+                    if (row < limit.Range.FirstRow || row > limit.Range.LastRow)
+                    {
+                        // The row goes with its cells, height, visibility, and style.
+                        reader.Skip();
+                        hasNode = !reader.EOF;
+                        continue;
+                    }
+
+                    CopyRowStart(reader, writer, limit.Range);
+                    hasNode = reader.Read();
+                    continue;
                 }
 
                 if (!IsCell(reader))
@@ -408,13 +569,25 @@ internal static class OpenXmlSheetExtractor
                 }
 
                 XElement cell = (XElement)XNode.ReadFrom(reader);
+                if (limit is not null)
+                {
+                    (int cellRow, int column) = CellPosition(cell, row, sheet.Name);
+                    if (!limit.Range.Contains(cellRow, column))
+                    {
+                        hasNode = !reader.EOF;
+                        continue;
+                    }
+                }
+
                 if (cell.Element(Main + "f") is { } formula)
                 {
                     FormulaTaint taint = (string?)formula.Attribute("t") switch
                     {
                         "shared" => plan.FrozenSharedGroups.GetValueOrDefault(SharedGroup(formula, cell, sheet.Name)),
-                        "dataTable" => new FormulaTaint(Tainted: freezeDataTables, CallsIndirect: false),
-                        _ => model.Classify(OpenXmlFormulaScanner.Scan(formula.Value), sheet.Position),
+                        "dataTable" => new FormulaTaint(
+                            Tainted: freezeDataTables || (limit is not null && !OpenXmlKeptRange.DataTableInside(formula, limit.Range)),
+                            CallsIndirect: false),
+                        _ => Judge(formula, sheet, model, limit?.Range),
                     };
 
                     if (taint.Freezes)
@@ -454,6 +627,31 @@ internal static class OpenXmlSheetExtractor
         return (frozen, indirect, userFunctions);
     }
 
+    // Copies a kept row's start tag, without a spans hint that reaches outside the kept columns.
+    private static void CopyRowStart(XmlReader reader, XmlWriter writer, CellArea range)
+    {
+        bool empty = reader.IsEmptyElement;
+        writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+        if (reader.MoveToFirstAttribute())
+        {
+            do
+            {
+                if (!(reader.NamespaceURI.Length == 0 && reader.LocalName == "spans" && !OpenXmlKeptRange.SpansHold(reader.Value, range)))
+                {
+                    writer.WriteAttributeString(reader.Prefix, reader.LocalName, reader.NamespaceURI, reader.Value);
+                }
+            }
+            while (reader.MoveToNextAttribute());
+
+            reader.MoveToElement();
+        }
+
+        if (empty)
+        {
+            writer.WriteEndElement();
+        }
+    }
+
     // Removes tainted formula definitions from the loaded table; the caller saves it.
     private static TableRewrite PlanTable(OpenXmlTable table, ExtractTaintModel model)
     {
@@ -467,7 +665,9 @@ internal static class OpenXmlSheetExtractor
             {
                 // The totals-row function stays: Excel refuses a table whose totals cell holds a
                 // value while its column has no totals function, as values found.
-                if (model.Classify(OpenXmlFormulaScanner.Scan(definition.Value), table.Sheet).Freezes)
+                // Which cell a definition is written for is not recorded, so a relative reference
+                // to a limited sheet taints it.
+                if (model.Classify(OpenXmlFormulaScanner.Scan(definition.Value), table.Sheet, shift: null).Freezes)
                 {
                     OpenXmlPartXml.RemoveWithLeadingWhitespace(definition);
                     removed++;
@@ -803,10 +1003,26 @@ internal static class OpenXmlSheetExtractor
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int position) ? position : null;
 
     /// <summary>What pass 1 learned about one kept worksheet.</summary>
-    /// <param name="FrozenSharedGroups">Shared-formula groups whose every cell is frozen, by group index.</param>
-    /// <param name="FreezesAny">Whether any cell formula other than a data table is frozen.</param>
+    /// <param name="FrozenSharedGroups">Shared-formula groups whose every kept cell is frozen, by group index.</param>
+    /// <param name="FreezesAny">Whether any cell formula is frozen, other than a data table frozen because another formula is.</param>
     /// <param name="FreezesArrayAnchor">Whether an array or dynamic-array formula is frozen.</param>
-    private sealed record SheetPlan(IReadOnlyDictionary<string, FormulaTaint> FrozenSharedGroups, bool FreezesAny, bool FreezesArrayAnchor);
+    /// <param name="Limit">What pass 2 needs to limit the sheet to its kept range; null for a sheet that is not limited.</param>
+    private sealed record SheetPlan(
+        IReadOnlyDictionary<string, FormulaTaint> FrozenSharedGroups,
+        bool FreezesAny,
+        bool FreezesArrayAnchor,
+        LimitedSheetPlan? Limit);
+
+    /// <summary>What pass 1 learned about a limited sheet.</summary>
+    /// <param name="Range">The kept range.</param>
+    /// <param name="KeptExtent">The extent of the cells inside the range, the new dimension; null when none.</param>
+    /// <param name="RemovedCells">The cells outside the range, which pass 2 deletes.</param>
+    /// <param name="Hyperlinks">The relationships of the hyperlinks kept and dropped.</param>
+    private sealed record LimitedSheetPlan(
+        CellArea Range,
+        CellArea? KeptExtent,
+        int RemovedCells,
+        OpenXmlKeptRange.HyperlinkRelationships Hyperlinks);
 
     /// <summary>A kept table part, loaded, with its tainted formula definitions already removed.</summary>
     private sealed record TableRewrite(PackagePart Part, XDocument Document, int Removed);

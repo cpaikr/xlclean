@@ -1,0 +1,211 @@
+namespace XlClean.Core.Tests;
+
+using System.Globalization;
+using System.IO.Packaging;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XlClean.Core.Extract;
+using static XlClean.Core.Tests.ExtractTestWorkbook;
+
+/// <summary>
+/// The verifier must accept the engine's output for a limited sheet and reject each change to it
+/// that "Verification before publish" in plans/extract-range.md forbids.
+/// </summary>
+[TestClass]
+public sealed class OpenXmlExtractRangeVerifierTests
+{
+    private static readonly string[] KeptSheets = ["Data", "Other"];
+
+    private static readonly Dictionary<string, CellArea> KeptRanges = new() { ["Data"] = CellArea.Parse("B2:D5") };
+
+    private string testDirectory = null!;
+    private string source = null!;
+    private string output = null!;
+
+    [TestInitialize]
+    public void Initialize()
+    {
+        testDirectory = Path.Combine(Path.GetTempPath(), "XlClean.Tests", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(testDirectory);
+        source = Path.Combine(testDirectory, "Source.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Data",
+                """<row r="1"><c r="A1"><v>1</v></c></row>""" +
+                """<row r="2" spans="1:6"><c r="A2"><v>5</v></c><c r="B2"><v>10</v></c><c r="C2"><f>B2*2</f><v>20</v></c><c r="D2"><f>A2+1</f><v>6</v></c></row>""" +
+                """<row r="3"><c r="B3"><f t="shared" ref="B3:C3" si="0">B2+1</f><v>11</v></c><c r="C3"><f t="shared" si="0"/><v>21</v></c></row>""" +
+                """<row r="5"><c r="B5"><f t="array" ref="B5:B6">C2:C3</f><v>20</v></c></row>""" +
+                """<row r="6"><c r="B6"><v>21</v></c></row>""",
+                """<mergeCells count="2"><mergeCell ref="B2:C2"/><mergeCell ref="E7:F8"/></mergeCells>""" +
+                """<conditionalFormatting sqref="B2"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting>""" +
+                """<conditionalFormatting sqref="F8"><cfRule type="cellIs" priority="2" operator="greaterThan"><formula>2</formula></cfRule></conditionalFormatting>""" +
+                """<hyperlinks><hyperlink ref="B2" location="Other!A1" display="go"/><hyperlink ref="F8" r:id="rIdGone"/></hyperlinks>""",
+                before: """<dimension ref="A1:F8"/>""")
+            .Sheet("Other", """<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>Data!B2</f><v>10</v></c></row>""")
+            .Save(source);
+        using (Package package = Package.Open(source, FileMode.Open, FileAccess.ReadWrite))
+        {
+            package.GetPart(new Uri(WorksheetUri(0), UriKind.Relative))
+                .CreateRelationship(new Uri("https://example.com/", UriKind.Absolute), TargetMode.External, RelationshipNamespace + "/hyperlink", "rIdGone");
+        }
+
+        SheetExtractionFileResult result = SheetExtractionEngine
+            .ExtractAsync(new SheetExtractionRequest([source], Path.Combine(testDirectory, "out"), KeptSheets) { KeptRanges = KeptRanges })
+            .GetAwaiter()
+            .GetResult()
+            .Files
+            .Single();
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual(3, result.Changes!.RemovedCells);
+        output = Path.Combine(testDirectory, "Output.xlsx");
+        File.Copy(result.OutputPath!, output);
+    }
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        if (Directory.Exists(testDirectory))
+        {
+            Directory.Delete(testDirectory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void AcceptsTheEngineOutputAndCountsTheCellsItRemoved()
+    {
+        SheetExtractionEngine.ExtractVerification verification = Verify(KeptRanges);
+
+        Assert.AreEqual(3, verification.RemovedCells);
+        Assert.AreEqual("Data=B2:D5", string.Join(',', verification.KeptRanges.Select(range => $"{range.Sheet}={range.Range}")));
+        Assert.IsFalse(verification.RemovedVbaProject);
+    }
+
+    [TestMethod]
+    public void RejectsARowOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), "</sheetData>", """<row r="9"><c r="B9"><v>1</v></c></row></sheetData>""");
+
+        AssertRejected("has row 9");
+    }
+
+    [TestMethod]
+    public void RejectsACellOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<c r="B2">""", """<c r="A2"><v>5</v></c><c r="B2">""");
+
+        AssertRejected("does not keep exactly the cells of row 2");
+    }
+
+    [TestMethod]
+    public void RejectsALostCellInsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<c r="C2"><f>B2*2</f><v>20</v></c>""", string.Empty);
+
+        AssertRejected("row 2");
+    }
+
+    [TestMethod]
+    public void RejectsALostRowInsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<row r="3"><c r="B3"><f t="shared" ref="B3:C3" si="0">B2+1</f><v>11</v></c><c r="C3"><f t="shared" si="0" /><v>21</v></c></row>""", string.Empty);
+
+        AssertRejected("lost row 3");
+    }
+
+    [TestMethod]
+    public void RejectsAChangedRow()
+    {
+        Edit(WorksheetUri(0), """<row r="2">""", """<row r="2" hidden="1">""");
+
+        AssertRejected("changed the attributes of row 2");
+    }
+
+    [TestMethod]
+    public void RejectsADimensionThatIsNotTheExtentOfTheCellsLeft()
+    {
+        Edit(WorksheetUri(0), """<dimension ref="B2:D5" />""", """<dimension ref="A1:F8" />""");
+
+        AssertRejected("dimension");
+    }
+
+    [TestMethod]
+    public void RejectsAMergedCellOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<mergeCells count="1"><mergeCell ref="B2:C2" /></mergeCells>""", """<mergeCells count="2"><mergeCell ref="B2:C2" /><mergeCell ref="E7:F8" /></mergeCells>""");
+
+        AssertRejected("not fully inside its kept range");
+    }
+
+    [TestMethod]
+    public void RejectsALostMergedCellInsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<mergeCells count="1"><mergeCell ref="B2:C2" /></mergeCells>""", string.Empty);
+
+        AssertRejected("lost its 'mergeCells'");
+    }
+
+    [TestMethod]
+    public void RejectsAConditionalFormatMovedOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<conditionalFormatting sqref="B2">""", """<conditionalFormatting sqref="F8">""");
+
+        AssertRejected("lost a conditional format");
+    }
+
+    [TestMethod]
+    public void RejectsAKeptFormulaThatReadsOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<c r="D2"><v>6</v></c>""", """<c r="D2"><f>A2+1</f><v>6</v></c>""");
+
+        AssertRejected("a cell outside a kept range");
+    }
+
+    [TestMethod]
+    public void RejectsAKeptArrayFormulaThatReachesOutsideTheRange()
+    {
+        Edit(WorksheetUri(0), """<c r="B5"><v>20</v></c>""", """<c r="B5"><f t="array" ref="B5:B6">C2:C3</f><v>20</v></c>""");
+
+        AssertRejected("not fully inside the kept range");
+    }
+
+    [TestMethod]
+    public void RejectsContentALimitedSheetCannotHave()
+    {
+        Edit(WorksheetUri(0), "</worksheet>", """<customSheetViews><customSheetView guid="{00000000-0000-0000-0000-000000000001}"/></customSheetViews></worksheet>""");
+
+        AssertRejected("gained 'customSheetViews'");
+    }
+
+    [TestMethod]
+    public void RejectsOutputCheckedAgainstAnotherRange()
+    {
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => Verify(new Dictionary<string, CellArea> { ["Data"] = CellArea.Parse("B2:C5") }));
+
+        StringAssert.Contains(exception.Message, "Data");
+    }
+
+    [TestMethod]
+    public void RejectsARangeForASheetTheOutputDoesNotKeep()
+    {
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(source, output, ["Data"], new Dictionary<string, CellArea> { ["Other"] = CellArea.Parse("A1") }, false, CancellationToken.None));
+
+        Assert.IsNotNull(exception.Message);
+    }
+
+    private SheetExtractionEngine.ExtractVerification Verify(IReadOnlyDictionary<string, CellArea> ranges) =>
+        OpenXmlExtractVerifier.Verify(source, output, KeptSheets, ranges, keepVbaProject: false, CancellationToken.None);
+
+    private void AssertRejected(string messagePart)
+    {
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(() => Verify(KeptRanges));
+        StringAssert.Contains(exception.Message, messagePart);
+    }
+
+    private void Edit(string uri, string oldText, string newText)
+    {
+        string xml = ReadPart(output, uri);
+        Assert.Contains(oldText, xml, $"Part '{uri}' does not contain '{oldText}':{Environment.NewLine}{xml}");
+        ReplacePart(output, uri, xml.Replace(oldText, newText, StringComparison.Ordinal));
+    }
+}

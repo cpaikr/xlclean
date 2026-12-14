@@ -45,15 +45,20 @@ internal sealed class ExtractTestWorkbook
 
     public static string WorksheetUri(int index) => $"/xl/worksheets/sheet{index + 1}.xml";
 
-    public ExtractTestWorkbook Sheet(string name, string sheetData, string after = "", string? state = null)
+    /// <param name="name">The sheet name.</param>
+    /// <param name="sheetData">The content of sheetData.</param>
+    /// <param name="after">Worksheet content after sheetData, before tableParts.</param>
+    /// <param name="state">The sheet's visibility, or null for visible.</param>
+    /// <param name="before">Worksheet content before sheetData, such as dimension or sheetViews.</param>
+    public ExtractTestWorkbook Sheet(string name, string sheetData, string after = "", string? state = null, string before = "")
     {
-        sheets.Add(new SheetSpec(name, sheetData, after, state, Chart: false));
+        sheets.Add(new SheetSpec(name, sheetData, after, state, Chart: false, before));
         return this;
     }
 
     public ExtractTestWorkbook ChartSheet(string name)
     {
-        sheets.Add(new SheetSpec(name, string.Empty, string.Empty, null, Chart: true));
+        sheets.Add(new SheetSpec(name, string.Empty, string.Empty, null, Chart: true, string.Empty));
         return this;
     }
 
@@ -164,7 +169,7 @@ internal sealed class ExtractTestWorkbook
                 package,
                 WorksheetUri(index),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
-                $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{"\r\n"}<worksheet xmlns="{Main}" xmlns:r="{RelationshipNamespace}" xmlns:mc="{Mc}" xmlns:x14="{X14}" xmlns:xm="{Xm}"><sheetData>{sheet.SheetData}</sheetData>{sheet.After}{tableParts}</worksheet>""");
+                $"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{"\r\n"}<worksheet xmlns="{Main}" xmlns:r="{RelationshipNamespace}" xmlns:mc="{Mc}" xmlns:x14="{X14}" xmlns:xm="{Xm}">{sheet.Before}<sheetData>{sheet.SheetData}</sheetData>{sheet.After}{tableParts}</worksheet>""");
             workbook.CreateRelationship(worksheet.Uri, TargetMode.Internal, $"{RelationshipNamespace}/worksheet", $"rIdSheet{index + 1}");
 
             for (int tableIndex = 0; tableIndex < sheetTables.Length; tableIndex++)
@@ -396,5 +401,5 @@ internal sealed class ExtractTestWorkbook
         string RelationshipId,
         PartSpec? Child);
 
-    private sealed record SheetSpec(string Name, string SheetData, string After, string? State, bool Chart);
+    private sealed record SheetSpec(string Name, string SheetData, string After, string? State, bool Chart, string Before);
 }
