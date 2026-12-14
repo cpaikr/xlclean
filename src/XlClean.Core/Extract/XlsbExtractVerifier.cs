@@ -269,11 +269,11 @@ internal static class XlsbExtractVerifier
     }
 
     // The relationships of hyperlinks wholly outside a limited sheet's range that no kept
-    // hyperlink uses.
+    // hyperlink uses. The sheet is streamed: only its hyperlinks are kept.
     private static IEnumerable<string> DroppedHyperlinkRelationships(PackagePart sheet, CellArea range, CancellationToken cancellationToken)
     {
         OpenXmlKeptRange.HyperlinkRelationships hyperlinks = new();
-        foreach (Biff12Record record in XlsbPackage.ReadAllRecords(sheet, cancellationToken).Where(record => record.Type == XlsbExtractRecords.HLink))
+        foreach (Biff12Record record in XlsbPackage.ReadRecords(sheet, cancellationToken).Where(record => record.Type == XlsbExtractRecords.HLink))
         {
             if (XlsbExtractRecords.Hyperlink(record).RelationshipId is { Length: > 0 } id)
             {
