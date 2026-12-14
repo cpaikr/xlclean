@@ -60,11 +60,54 @@ records Excel writes, not records the tests construct.
   call `MyFunc`, one through `UdfName`. No function `MyFunc` or `OtherFunc`
   exists, so their cells cache `#NAME?`, and Excel wrote no VBA project;
   tests add a synthetic one.
+- `ExtractRange.xlsx` and `ExtractRange.xlsb` (2026-12-14), for
+  `extract --range`: saved from one Excel-built workbook, first as `.xlsx`,
+  then reopened and saved as `.xlsb`. `Data` holds values in `A1:G14` and
+  formulas that read inside and outside `B2:F12` directly, through whole
+  columns and rows, `OFFSET`, `INDEX(...):ref`, defined names (fixed,
+  relative, whole-column, `OFFSET`, and the print area), 3-D spans, a removed
+  sheet, CSE arrays (`B10:C11`, `E10:G10`), dynamic arrays (`D11`, `F11`), and
+  a spill reference (`B12`). Excel shares `B7:D7`, `B8:F8`, and `E9:G9` in
+  `.xlsx` but writes them cell by cell in `.xlsb`. `Other` reads `Data`. `What`
+  has a one-input data table (`B3:C6`, column input `B2`) and a two-input one
+  (`E3:G5`). `Shared` holds runs of ten or more cells, which Excel writes as
+  BrtShrFmla: `B1:B14`, `C2:C11`, `D2:D11`, `E2:E11`, `F5:F16`, and `G3:G12`.
+- `ExtractRangeContent.xlsx` and `ExtractRangeContent.xlsb` (2026-12-14),
+  saved the same way: one sheet per kind of positioned content, each with
+  values in `A1:F8` and its item at `C3:D4` (and a second at `A7:B8` where the
+  kind is filtered): `Merge`, `Link` (two web links and a link to `Other`),
+  `Cf` (an expression rule and a data bar, so BIFF12 and Excel 2010 records),
+  `Dv` (a whole-number and a list validation, and an Excel 2010 list at `E2`
+  that reads `Other`), `Table`, `Filter` (an auto filter with a sort), `Note`,
+  `Chart` (a two-cell anchor over `C3:E5`), `Spark`, `Watch` (a cell watch),
+  `Scenario`, and `Pivot` (at `C3:D6`, its cache reading `Other!J1:K3`).
+
+The kept-range code for `.xlsb` (`XlsbKeptRange`) reads these record layouts
+as the two range fixtures show Excel 16 writing them: BrtRowHdr column spans
+(count at offset 13), BrtWsDim, BrtRwDescent in a BrtACBegin group before its
+row, BrtCellMeta and BrtValueMeta before their cell, BrtShrFmla and BrtArrFmla
+after their anchor, BrtTable after the cell left of its first result cell
+(flags 0x10 for a column-input table, 0x03 for a two-input one), merged cells,
+BrtHLink, both forms of conditional formats and validations with one rectangle
+each and their list counts (BrtBeginDVals at 14, BrtBeginDVals14 at 18), the
+uid group Excel writes before each hyperlink and validation, auto filter and
+sort-state ranges, sparkline cells, BrtBeginList, BrtBeginSXLocation,
+BrtBeginComment, a pivot cache's source range, PtgRefN offsets in shared
+formulas (a 20-bit row offset, -1 written as 0x000FFFFF, and a 14-bit column
+offset), and a defined name's PtgRef3d written relative to A1. Probe
+workbooks, not committed, showed a row-input data table's flags (0x11) and
+the 3-D tokens of Excel 2010 conditional formats and validations as offsets
+from the top-left cell of their first rectangle. Read from [MS-XLSB] alone:
+the page-field rows and columns of BrtBeginSXLocation (zero in the fixture),
+BrtDValList, a bare BrtUid, lists of several rectangles, PtgAreaN, and
+PtgRef3d and PtgArea3d in shared formulas, whose relative coordinates are
+judged both as offsets and as written.
 
 Before committing, `docProps/core.xml` was replaced (author fields and dates)
 and the save-folder record group (`BrtAbsPath15` in `workbook.bin`, or
 `x15ac:absPath` in `workbook.xml`) was removed. In the extraction fixtures the
-pivot caches' "refreshed by" user name was overwritten with a placeholder of
+pivot caches' "refreshed by" user name, and in the range fixtures every
+author and scenario user name, was overwritten with a placeholder of
 the same length, and the absolute path of
 `Source.xlsx` in the external link's relationships was replaced. Every other
 part's content is what Excel saved; the edited zip entries carry new
