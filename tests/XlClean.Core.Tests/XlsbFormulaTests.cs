@@ -93,6 +93,85 @@ public sealed class XlsbFormulaTests
     }
 
     [TestMethod]
+    public void AreaTokensReadTheirCornersAsWritten()
+    {
+        // PtgRefV B2, both coordinates relative; PtgRef $A$1:C$3, the last column relative;
+        // PtgRef B:B, rows 0 to 0xFFFFF.
+        XlsbTokens tokens = XlsbTokens.Walk(Hex("44 01000000 01C0 25 00000000 02000000 0000 0240 25 00000000 FFFF0F00 0140 0140"));
+
+        Assert.IsFalse(tokens.IsUnreadable, tokens.UnreadableReason);
+        Assert.HasCount(3, tokens.Areas);
+        Assert.AreEqual(new XlsbAreaToken(null, new ReferenceCorner(2, 2, true, true), new ReferenceCorner(2, 2, true, true)), tokens.Areas[0]);
+        Assert.AreEqual(new XlsbAreaToken(null, new ReferenceCorner(1, 1, false, false), new ReferenceCorner(3, 3, false, true)), tokens.Areas[1]);
+        Assert.AreEqual(new XlsbAreaToken(null, new ReferenceCorner(1, 2, false, true), new ReferenceCorner(CellArea.MaximumRow, 2, false, true)), tokens.Areas[2]);
+    }
+
+    [TestMethod]
+    public void OffsetTokensMoveFromTheirOrigin()
+    {
+        XlsbFormulaOrigin origin = new(3, 4, Offsets: true);
+
+        // PtgRefN as Excel writes A1+1 shared from C1 (column offset -2), and a row offset of -1
+        // (0x000FFFFF) with a fixed column D.
+        XlsbTokens shared = XlsbTokens.Walk(Hex("4C 00000000 FEFF 4C FFFF0F00 0380"), origin);
+        Assert.AreEqual(new ReferenceCorner(3, 2, true, true), shared.Areas[0].First);
+        Assert.AreEqual(new ReferenceCorner(2, 4, true, false), shared.Areas[1].First);
+
+        // PtgArea3d in a formula that stores offsets, as in a conditional format: one row and one
+        // column up and left of the origin; the same token read as written from a cell.
+        Assert.AreEqual(new ReferenceCorner(2, 3, true, true), XlsbTokens.Walk(Hex("5A 0000 FFFF0F00 FFFF"), origin).Areas[0].First);
+        Assert.AreEqual(
+            new ReferenceCorner(CellArea.MaximumRow, CellArea.MaximumColumn, true, true),
+            XlsbTokens.Walk(Hex("5A 0000 FFFF0F00 FFFF"), new XlsbFormulaOrigin(3, 4)).Areas[0].First);
+    }
+
+    [TestMethod]
+    public void APlainRelativeTokenWhereOffsetsAreStoredIsReadBothWays()
+    {
+        XlsbTokens tokens = XlsbTokens.Walk(Hex("44 01000000 01C0"), new XlsbFormulaOrigin(5, 5, Offsets: true));
+
+        Assert.HasCount(2, tokens.Areas);
+        Assert.AreEqual(new ReferenceCorner(2, 2, true, true), tokens.Areas[0].First);
+        Assert.AreEqual(new ReferenceCorner(6, 6, true, true), tokens.Areas[1].First);
+    }
+
+    [TestMethod]
+    public void ARelativeThreeDTokenInASharedFormulaIsReadBothWays()
+    {
+        // PtgRef3d with row 1 and column 1, both relative, in a shared formula anchored at E5.
+        XlsbTokens tokens = XlsbTokens.Walk(Hex("5A 0000 01000000 01C0"), new XlsbFormulaOrigin(5, 5, Offsets: true, Shared: true));
+
+        Assert.HasCount(2, tokens.Areas);
+        Assert.AreEqual(new ReferenceCorner(6, 6, true, true), tokens.Areas[0].First);
+        Assert.AreEqual(new ReferenceCorner(2, 2, true, true), tokens.Areas[1].First);
+    }
+
+    [TestMethod]
+    [DataRow("4C 00000000 00C0", null, DisplayName = "offset without an origin")]
+    [DataRow("4C 00001000 00C0", 1, DisplayName = "row offset whose upper bits do not extend its sign")]
+    [DataRow("24 00001000 0000", 1, DisplayName = "fixed row past the sheet")]
+    public void ACoordinateThatCannotBePlacedIsUnknown(string hex, int? originRow)
+    {
+        XlsbTokens tokens = XlsbTokens.Walk(Hex(hex), originRow is int row ? new XlsbFormulaOrigin(row, 1, Offsets: true) : null);
+
+        Assert.IsFalse(tokens.IsUnreadable, tokens.UnreadableReason);
+        Assert.AreEqual(XlsbTokens.UnknownCoordinate, tokens.Areas[0].First.Row);
+    }
+
+    [TestMethod]
+    public void OffsetAndRangeOperatorsAreReported()
+    {
+        // OFFSET(A1,0,0) through PtgFuncVar; A1:B2 joined by PtgRange.
+        XlsbTokens offset = XlsbTokens.Walk(Hex("24 00000000 0000 1E0000 1E0000 42 03 4E00"));
+        XlsbTokens range = XlsbTokens.Walk(Hex("24 00000000 0000 24 01000000 0100 11"));
+
+        Assert.IsTrue(offset.CallsOffset);
+        Assert.IsFalse(offset.UsesComputedRange);
+        Assert.IsTrue(range.UsesComputedRange);
+        Assert.IsFalse(range.CallsOffset);
+    }
+
+    [TestMethod]
     public void SheetTokensReportTheirIxti()
     {
         // PtgRef3d, PtgArea3d, PtgRefErr3d, PtgAreaErr3d, then PtgList (ixti 7, table 9).
