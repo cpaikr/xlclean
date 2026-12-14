@@ -168,6 +168,19 @@ public sealed class OpenXmlExtractRangeVerifierTests
     }
 
     [TestMethod]
+    public void RejectsTheKeptRelationshipOfADroppedHyperlink()
+    {
+        using (Package package = Package.Open(output, FileMode.Open, FileAccess.ReadWrite))
+        {
+            PackagePart sheet = package.GetPart(new Uri(WorksheetUri(0), UriKind.Relative));
+            Assert.IsFalse(sheet.RelationshipExists("rIdGone"));
+            sheet.CreateRelationship(new Uri("https://example.com/", UriKind.Absolute), TargetMode.External, RelationshipNamespace + "/hyperlink", "rIdGone");
+        }
+
+        AssertRejected("Relationship 'rIdGone' of a hyperlink wholly outside");
+    }
+
+    [TestMethod]
     public void RejectsContentALimitedSheetCannotHave()
     {
         Edit(WorksheetUri(0), "</worksheet>", """<customSheetViews><customSheetView guid="{00000000-0000-0000-0000-000000000001}"/></customSheetViews></worksheet>""");

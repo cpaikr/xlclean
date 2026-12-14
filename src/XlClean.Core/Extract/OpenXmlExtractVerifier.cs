@@ -48,7 +48,7 @@ using XlClean.Core.Styles;
 /// ranges, auto filters, sort states, scenarios, sparklines, control anchors, and the positions
 /// in its tables, pivot tables, drawings, legacy drawings, and comments lie inside. References are
 /// judged against the kept ranges, shared formulas by the hull of their shifted references. The
-/// relationships of hyperlinks wholly outside may go. The source cells missing from the output
+/// relationships of hyperlinks wholly outside must go. The source cells missing from the output
 /// are counted for the engine to compare with the report.
 /// </para>
 /// <para>
@@ -125,13 +125,21 @@ internal static class OpenXmlExtractVerifier
             keptSource.Select(sheet => sheet.Part!),
             OpenXmlFormulaLocations.HasWorkbookSource,
             keepVbaProject);
+        // The relationships of hyperlinks wholly outside a kept range go with them.
+        List<(Uri Sheet, string Id)> droppedHyperlinks = [];
         foreach ((int position, CellArea range) in sourceRanges)
         {
             PackagePart part = sourceBook.Sheets[position].Part!;
-            removable.UnionWith(DroppedHyperlinkRelationships(part, range, sourceBook.Sheets[position].Name).Select(id => (part.Uri, id)));
+            droppedHyperlinks.AddRange(DroppedHyperlinkRelationships(part, range, sourceBook.Sheets[position].Name).Select(id => (part.Uri, id)));
         }
 
+        removable.UnionWith(droppedHyperlinks);
         ExtractPackageComparison.Compare(source, output, rewritten, removable);
+        if (droppedHyperlinks.FirstOrDefault(link => output.GetPart(link.Sheet).RelationshipExists(link.Id)) is { Id: not null } left)
+        {
+            throw new ExtractVerificationException($"Relationship '{left.Id}' of a hyperlink wholly outside the kept range of '{left.Sheet}' remains.");
+        }
+
         bool removedVbaProject = ExtractVbaProject.Verify(sourceBook.WorkbookPart, output, keepVbaProject);
 
         ExtractTaintModel sourceModel = sourceBook.CreateModel([]);
