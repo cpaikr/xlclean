@@ -5,9 +5,10 @@ failed workbook publishes nothing: there is no partial output to clean up, and
 other workbooks in the same run are unaffected. Fix the cause, then rerun only
 the failed workbooks.
 
-## `missing-cached-value` (values)
+## `missing-cached-value` (values, extract)
 
-A formula in scope has no stored result. Typical causes: the file was
+A formula in scope has no stored result; for `extract`, a formula it must
+freeze has none. Typical causes: the file was
 generated or edited by a library (openpyxl, a reporting tool) that writes
 formulas without results, or it has never been calculated and saved by Excel.
 
@@ -24,6 +25,8 @@ Offer it only as an explicit alternative and name the engine in the report.
 If the formulas without results sit only in rows or sheets the user wants
 kept as formulas anyway, `--start-row` or `--exclude` can move them out of
 scope. That changes what is converted, so confirm it matches the request.
+For `extract`, keeping the sheet the formula reads also keeps the formula,
+but changes what is shared.
 
 ## `formula-range-crosses-boundary` (values)
 
@@ -49,7 +52,13 @@ The path or extension is not acceptable: the file does not exist, is not
 `.xlsx`, `.xlsm`, or `.xlsb`, or was listed twice in one run. Correct the
 path. For `.xls` or CSV, report that the format is unsupported.
 
-## `unsupported-workbook-content` (styles)
+Under `extract` it also means a named sheet is missing (the message lists
+every name not found) or every kept sheet is hidden. Compare the names with
+the workbook's sheet list and ask the user which sheets they meant; do not
+substitute a near match. Every workbook of one run must have every named
+sheet, so run workbooks with different sheet names separately.
+
+## `unsupported-workbook-content` (styles, extract)
 
 The workbook contains something whose style references this tool does not
 rewrite, so it cannot prove a cleaned copy looks the same: an Excel 4.0 macro
@@ -60,6 +69,15 @@ it as a limit of the tool, not a defect in the file. Do not remove the part,
 convert the file to another format, or switch to another cleaner without the
 user's decision. Saving a Strict file as a regular Excel workbook, or saving
 an `.xlsb` as `.xlsx`, are alternatives the user can choose.
+
+Under `extract` the message names a conditional format, data validation,
+chart, sparkline, linked picture, form control, or pivot table on a kept
+sheet that reads a removed sheet or another workbook, or a slicer, timeline,
+Power Pivot data model, or a named sheet that is not a worksheet. These
+cannot be frozen. The user can keep the sheet it reads as well, delete or
+repoint the item in Excel and rerun, or use `values` when a copy with no
+formulas is acceptable (it keeps every sheet). Offer these; do not edit the
+workbook yourself.
 
 ## `file-access`
 
@@ -74,9 +92,10 @@ An error the tool does not classify. Keep the message, retry once, and if it
 repeats report the workbook and message as a tool defect instead of
 substituting another conversion.
 
-For `styles`, a message starting "The cleaned workbook failed verification"
+For `styles`, a message starting "The cleaned workbook failed verification",
+and for `extract` one starting "The extracted workbook failed verification",
 means the independent check found a difference between the source and the
-cleaned copy, so nothing was published. That is a tool defect: report the
+output, so nothing was published. That is a tool defect: report the
 workbook and the message, and do not retry or work around it.
 
 ## Invocation errors

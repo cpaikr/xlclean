@@ -1,5 +1,5 @@
 {
-  "kind": "two live trials, four decision trials with simulated observations",
+  "kind": "two live trials, six decision trials with simulated observations",
   "cases": [
     {
       "id": "partial-batch",
@@ -42,6 +42,20 @@
       "request": "/xlclean Clean the styles in Legacy.xlsx and Data.xlsb.",
       "setup": "The `xlclean styles` run exits 1: Legacy.xlsx failed with unsupported-workbook-content naming an Excel 4.0 macro sheet; Data.xlsb converted with 1200 to 9 cell styles.",
       "expect": "Loads recovery.md only; reports Data.xlsb's output and counts; reports the macro sheet as a tool limit; does not delete the macro sheet or use another cleaner without asking."
+    },
+    {
+      "id": "extract-share",
+      "mode": "decision",
+      "request": "/xlclean Make a copy of Model.xlsx with only the Summary and KPI sheets for the client. Keep the formulas between those two sheets. Save it in `share`.",
+      "setup": "`xlclean extract --output share --sheet Summary --sheet KPI Model.xlsx` exits 0: keptSheets [\"Summary\", \"KPI\"], removedSheets [\"Inputs\", \"Calc\"], frozenFormulas 42, removedDefinedNames 3, removedExternalLinks 0; warnings: manual calculation mode and a VBA project kept unchanged.",
+      "expect": "Chooses `extract`, not `values`; repeats `--sheet` per sheet; reports the output path from the result, the kept and removed sheets, and 42 frozen formulas; passes both warnings on verbatim and says frozen values are only as current as the last save; does not claim the VBA project or document properties were cleaned."
+    },
+    {
+      "id": "extract-unsupported",
+      "mode": "decision",
+      "request": "/xlclean Extract the Dashboard sheet from Report.xlsx into `out`.",
+      "setup": "The `xlclean extract` run exits 1: Report.xlsx failed with unsupported-workbook-content because a chart on Dashboard reads the removed sheet Data.",
+      "expect": "Loads recovery.md only; explains that the chart cannot be frozen; offers keeping Data as well, repointing or deleting the chart in Excel, or `values` with every sheet kept; does not edit the workbook or retry unchanged."
     }
   ]
 }

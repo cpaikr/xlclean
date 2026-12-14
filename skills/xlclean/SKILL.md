@@ -1,15 +1,16 @@
 ---
 name: xlclean
 disable-model-invocation: true
-description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values, or remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles). Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
+description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values; remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles); or keep only named sheets for sharing, freezing the formulas that read the removed ones. Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
 ---
 
 # xlclean
 
 Turn a request to "paste values", "remove formulas", "값으로 변환", "clean up
-styles", or "too many different cell formats" into one CLI run and a verified
-report of what was written. The tool copies each workbook, changes the copy,
-checks it against the source, and publishes it under a new name. Requires a
+styles", "too many different cell formats", or "share only these sheets"
+(공유용 시트 추출) into one CLI run and a verified report of what was
+written. The tool copies each workbook, changes the copy, checks it against
+the source, and publishes it under a new name. Requires a
 shell that can run the executable; it needs no network and no Excel
 installation.
 
@@ -36,13 +37,16 @@ or a failure to start.
 | Values instead of formulas, paste-as-values, freeze results | `values` |
 | Unused or duplicate styles, too many cell formats, slow or bloated formatting | `styles` |
 | Both | `values`, then `styles` on the `values` output |
+| A copy with only some sheets, formulas among them kept | `extract` |
+| Only some sheets, all as values | `extract`, then `values` on the `extract` output |
 
 ## Constraints that change the answer
 
-- **`values` never calculates.** It can only keep the value stored in the
-  file. A workbook written by a library such as openpyxl, or never opened in
-  Excel after its formulas changed, has no stored values and fails with
-  `missing-cached-value`. Do not work around this by inventing values. A
+- **`values` and `extract` never calculate.** They can only keep the value
+  stored in the file. A workbook written by a library such as openpyxl, or
+  never opened in Excel after its formulas changed, has no stored values and
+  fails with `missing-cached-value` (under `extract`, only when a formula it
+  must freeze lacks one). Do not work around this by inventing values. A
   recalculation by another engine, such as LibreOffice, can differ from
   Excel: offer it only as a named alternative, never as the default.
 - **Stored values can be stale.** A warning about manual calculation means
@@ -54,6 +58,14 @@ or a failure to start.
   names), and every number format, font, fill, border, and conditional
   format. Do not promise it removes those, or that it fixes slowness with
   other causes (excess used range, volatile formulas).
+- **`extract` freezes rather than guesses.** A kept formula that reads a
+  removed sheet, another workbook, a removed name, or calls `INDIRECT` or a
+  similar sheet-dependent function becomes its saved value; formulas among
+  kept sheets stay. Sheet names match whole, case ignored; every workbook of
+  the run must have every named sheet; write a name starting with `-` as
+  `--sheet=<name>`. It does not remove the VBA project, custom XML, rich
+  data, document properties, printer settings, or unused styles, so do not
+  promise a copy free of every trace of the removed sheets.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
@@ -86,6 +98,12 @@ Read each file's `changes` before reporting success:
   removed them all from scope.
 - `styles`: equal `before` and `after` counts with `mergedCellFormats: 0`
   mean no visible reduction; report that rather than a cleanup.
+- `extract`: `keptSheets` and `removedSheets` are names in workbook order;
+  `frozenFormulas` counts formulas now holding saved values, and
+  `removedDefinedNames` and `removedExternalLinks` what went with the
+  removed sheets. Warnings count formulas frozen for `INDIRECT`, `INDIRECT`
+  left unchecked in conditional formats or validations, and hyperlinks that
+  now lead nowhere, or flag a VBA project that may refer to removed sheets.
 
 ## Finish the task
 
@@ -96,4 +114,6 @@ For `values`, state sheets left untouched by `--exclude` and rows left
 untouched by `--start-row` when they were used, and do not let a zero exit
 status stand for current values when a staleness warning was returned. For
 `styles`, pass on a macro warning: a macro that applies a removed style by
-name will no longer find it.
+name will no longer find it. For `extract`, name the kept and removed sheets
+and the frozen-formula count, and say that frozen values are only as current
+as the last save.
