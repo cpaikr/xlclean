@@ -151,6 +151,9 @@ is not affected.
 - **Worksheets.** Pass 1 also judges shared groups by their hull and records
   the cells to delete. Pass 2 drops the outside rows and cells, the dropped
   entries of the table above, and row `spans` hints that no longer hold.
+  `.xlsb` must keep a row's BrtColSpan, so a kept row that lost cells gets
+  the spans of the cells left, as [MS-XLSB] requires; a row that lost none
+  keeps its header byte for byte.
 - **Leftover scan.** The same scanner and model run over the kept sheets'
   other parts with the sheet as context, and anchors and comment positions
   are checked against the kept range.
@@ -304,6 +307,9 @@ the code. All of them freeze or fail more, never less.
 - **Shared cells outside the master's range**: `.xlsx` freezes the group and
   checks it as described above. `.xlsb` already froze a PtgExp cell its
   range does not cover, with or without ranges, and its verifier rejects one.
+  Freezing that cell alone is enough there: the frozen cell no longer reads
+  the group, and the members left are inside the master's range, whose hull
+  the reference rules judge.
 - **Frozen counts differ between formats** for the same workbook: Excel shares
   a formula over three to five cells in `.xlsx` but writes it cell by cell in
   `.xlsb`, and an `.xlsb` array's other cells are formula records. Kept and
@@ -333,7 +339,8 @@ the code. All of them freeze or fail more, never less.
   validation with several areas. The rule above is safe under either answer.
 - `.xlsb` layouts read from [MS-XLSB] alone, which no Excel-saved fixture
   holds: the page-field counts of BrtBeginSXLocation and the classic-layout
-  page row (also not seen in `.xlsx`), BrtDValList, a bare
+  page row (also not seen in `.xlsx`), BrtDValList in its BrtACBegin group
+  before BrtDVal, a bare
   BrtUid, lists of several rectangles, PtgAreaN, and PtgRef3d and PtgArea3d
   in shared formulas. The rest of the position-bearing layouts are confirmed
   by the `ExtractRange` and `ExtractRangeContent` fixtures, and a row-input

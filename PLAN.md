@@ -321,14 +321,19 @@ files, without modifying source workbooks or overwriting earlier outputs.
   exercised: the GUI archive and GUI upgrade, the README install commands,
   and the Linux archive outside CI.
 - `extract --range` (2026-12-14, branch `feat/extract-range`, before release):
-  1021 tests pass (Core 823, CLI 117, App 41, Update 40). Two independent
+  1043 tests pass (Core 845, CLI 117, App 41, Update 40). Two independent
   reviews then found references that could still read a deleted cell, all
   fixed with tests in both formats: `SUMIF`, `AVERAGEIF`, `LOOKUP`, `CELL`,
   `ABSREF`, `ACTIVE.CELL`, and `SELECTION` now freeze like `OFFSET`; an
   `.xlsx` cell sharing a formula from outside its master's `ref` freezes its
   group; and the `.xlsx` verifier fails non-row content in a limited sheet's
   `sheetData`. Hyperlinks to deleted cells got their own warning, and the
-  help no longer says `.xlsb` fails with a range. These fixes came after the
+  help no longer says `.xlsb` fails with a range. The PR review then led to
+  more fixes with tests: a kept `.xlsb` row that lost cells gets the
+  BrtColSpan of the cells left, pivot page areas follow [MS-XLSB], a record
+  misplaced inside an `.xlsb` group fails, and the `.xlsx` checks cover
+  anchorless controls, named pivot sources, and deleted array anchors
+  ([plan](plans/extract-range.md#as-built)). These fixes came after the
   Excel round trips below and were not rechecked in Excel. The built CLI ran 25
   `.xlsx` cases over the Excel-saved `ExtractRange.xlsx` and
   `ExtractRangeContent.xlsx` fixtures: eight on `ExtractRange` (`Data`
@@ -356,8 +361,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   and OLE objects on a limited sheet, `oneCellAnchor` drawings (they fail by
   design), and real-world samples. The `.xlsb` outputs were checked the same
   way earlier the same day (15 outputs, no repair, equal values before and
-  after `CalculateFull`); the `.xlsb` changes between that check and the
-  reviews are tests only.
+  after `CalculateFull`); the `.xlsb` transform changes from the PR review,
+  row spans among them, were not rechecked in Excel.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
