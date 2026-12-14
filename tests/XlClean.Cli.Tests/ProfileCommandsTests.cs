@@ -20,7 +20,7 @@ public sealed class ProfileCommandsTests
     }
 
     [TestMethod]
-    [DataRow("run", "xlclean run --profile <name> --output <directory> <workbook>...", "client    extract   range       Data!A1:F200")]
+    [DataRow("run", "xlclean run --profile <name> --output <directory> [--keep-metadata] <workbook>...", "client    extract   range       Data!A1:F200")]
     [DataRow("profiles", "xlclean profiles <workbook>...", "always null, because nothing is written")]
     public async Task HelpDescribesTheCommand(string command, string usage, string detail)
     {
@@ -35,6 +35,9 @@ public sealed class ProfileCommandsTests
     }
 
     [TestMethod]
+    [DataRow(new string[] { "run", "--keep-metadata=yes" }, "Option '--keep-metadata' does not take a value.")]
+    [DataRow(new string[] { "run", "--keep-metadata", "--keep-metadata" }, "Option '--keep-metadata' was provided more than once.")]
+    [DataRow(new string[] { "extract", "--keep-metadata" }, "Option '--keep-metadata' applies only to 'xlclean run'.")]
     [DataRow(new string[] { "run", "-o", "out", "Book.xlsx" }, "Required option '--profile' was not provided.")]
     [DataRow(new string[] { "run", "--profile", "p", "Book.xlsx" }, "Required option '--output' was not provided.")]
     [DataRow(new string[] { "run", "--profile", "p", "-o", "out" }, "At least one input workbook is required.")]
@@ -83,7 +86,7 @@ public sealed class ProfileCommandsTests
                         RemovedCells = 17,
                     },
                     new ProfileValuesChanges(5, 6, 1, 0),
-                    new StyleCleanupChanges(9, 1, 40, 12, 3)),
+                    new StyleCleanupChanges(9, 1, 40, 12, 3)) { RemovedMetadata = ["creator"] },
                 ["warning"]),
             new(
                 "Second.xlsb",
@@ -110,6 +113,7 @@ public sealed class ProfileCommandsTests
         Assert.AreEqual(CliApplication.ConversionFailureExitCode, invocation.ExitCode);
         Assert.IsNotNull(captured);
         Assert.AreEqual("고객", captured.ProfileName);
+        Assert.IsFalse(captured.KeepMetadata);
         Assert.AreEqual(Path.GetFullPath("out"), captured.OutputDirectory);
         Assert.AreEqual("First.xlsx,--profile", string.Join(',', captured.InputPaths));
         Assert.AreEqual(
@@ -120,14 +124,14 @@ public sealed class ProfileCommandsTests
             "\"removedDefinedNames\":2,\"removedExternalLinks\":1,\"removedTableFormulaDefinitions\":4,\"removedVbaProject\":true," +
             "\"keptRanges\":[{\"sheet\":\"Data\",\"range\":\"B2:C9\"}],\"removedCells\":17}," +
             "\"values\":{\"removedFormulas\":5,\"removedTableFormulaDefinitions\":6,\"processedSheets\":1,\"excludedSheets\":0}," +
-            "\"styles\":{\"cellStyles\":{\"before\":9,\"after\":1},\"cellFormats\":{\"before\":40,\"after\":12},\"mergedCellFormats\":3}}," +
+            "\"styles\":{\"cellStyles\":{\"before\":9,\"after\":1},\"cellFormats\":{\"before\":40,\"after\":12},\"mergedCellFormats\":3},\"removedMetadata\":[\"creator\"]}," +
             "\"warnings\":[\"warning\"]}," +
             "{\"input\":\"Second.xlsb\",\"status\":\"converted\",\"output\":\"Second_고객.xlsb\",\"failure\":null," +
             "\"changes\":{\"profile\":\"고객\"," +
             "\"extract\":{\"keptSheets\":[],\"removedSheets\":[],\"frozenFormulas\":0," +
             "\"removedDefinedNames\":0,\"removedExternalLinks\":0,\"removedTableFormulaDefinitions\":0,\"removedVbaProject\":false," +
             "\"keptRanges\":[],\"removedCells\":0}," +
-            "\"values\":null,\"styles\":null},\"warnings\":[]}," +
+            "\"values\":null,\"styles\":null,\"removedMetadata\":[]},\"warnings\":[]}," +
             "{\"input\":\"Third.xlsx\",\"status\":\"failed\",\"output\":null," +
             "\"failure\":{\"kind\":\"invalid-input\",\"message\":\"No profile.\"},\"changes\":null,\"warnings\":[]}]," +
             "\"summary\":{\"total\":3,\"succeeded\":2,\"failed\":1,\"canceled\":false},\"error\":null}\n",
@@ -189,11 +193,12 @@ public sealed class ProfileCommandsTests
     {
         using CancellationTokenSource runCancellation = new();
         Invocation run = await Invoke(
-            ["run", "--profile", "p", "-o", "out", "First.xlsx", "Second.xlsx"],
+            ["run", "--profile", "p", "--keep-metadata", "-o", "out", "First.xlsx", "Second.xlsx"],
             new CommandEngines
             {
-                Run = (_, _, token) =>
+                Run = (request, _, token) =>
                 {
+                    Assert.IsTrue(request.KeepMetadata);
                     runCancellation.Cancel();
                     throw new ProfileBatchCanceledException<ProfileRunChanges>(
                         [new("First.xlsx", null, WorkbookFailureKind.FileAccess, "Locked.", null, [])],

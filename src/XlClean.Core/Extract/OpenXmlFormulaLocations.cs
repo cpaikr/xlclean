@@ -159,9 +159,6 @@ internal static class OpenXmlFormulaLocations
         HashSet<Uri> usedPivotCaches,
         CancellationToken cancellationToken)
     {
-        void Add(FormulaLocationKind kind, string description, string text) =>
-            locations.Add(new FormulaLocation(kind, description, sheet, text, OpenXmlFormulaScanner.Scan(text)));
-
         switch (part.ContentType)
         {
             case WorksheetContentType:
@@ -169,22 +166,43 @@ internal static class OpenXmlFormulaLocations
                     locations.Add(new FormulaLocation(kind, description, sheet, text, references) { Shift = shift }), cancellationToken);
                 break;
 
+            case PivotTableContentType:
+                (string text, FormulaReferences references) = PivotSource(part, model, usedPivotCaches);
+                locations.Add(new FormulaLocation(FormulaLocationKind.Content, "pivot table", sheet, text, references));
+                break;
+
+            default:
+                ScanDrawingOrControl(part, (kind, description, formula) =>
+                    locations.Add(new FormulaLocation(kind, description, sheet, formula, OpenXmlFormulaScanner.Scan(formula))),
+                    source => locations.Add(new FormulaLocation(FormulaLocationKind.Content, "pivot chart", sheet, source, PivotChartSource(source))));
+                break;
+        }
+    }
+
+    // A pivot chart source names a pivot table, not a defined name. Keep it separate from formulas.
+    internal static bool ScanDrawingOrControl(
+        PackagePart part,
+        Action<FormulaLocationKind, string, string> add,
+        Action<string> pivotSource)
+    {
+        switch (part.ContentType)
+        {
             case DrawingContentType or ChartShapesContentType:
                 foreach (XElement element in Load(part).Descendants())
                 {
                     if ((string?)element.Attribute("textlink") is { Length: > 0 } link)
                     {
-                        Add(FormulaLocationKind.Content, "shape text link", link);
+                        add(FormulaLocationKind.Content, "shape text link", link);
                     }
 
                     if (element.Name == XName.Get("cameraTool", Drawing2010Namespace) &&
                         (string?)element.Attribute("cellRange") is { Length: > 0 } range)
                     {
-                        Add(FormulaLocationKind.Content, "linked picture", range);
+                        add(FormulaLocationKind.Content, "linked picture", range);
                     }
                 }
 
-                ScanHyperlinkRelationships(part, text => Add(FormulaLocationKind.Hyperlink, "hyperlink", text));
+                ScanHyperlinkRelationships(part, text => add(FormulaLocationKind.Hyperlink, "hyperlink", text));
                 break;
 
             case ChartContentType:
@@ -194,12 +212,12 @@ internal static class OpenXmlFormulaLocations
                         element.Name == XName.Get("f", Chart2012Namespace) ||
                         element.Name == XName.Get("sqref", Chart2012Namespace))
                     {
-                        Add(FormulaLocationKind.Content, "chart", element.Value);
+                        add(FormulaLocationKind.Content, "chart", element.Value);
                     }
                     else if (element.Name == XName.Get("name", ChartNamespace) &&
                         element.Parent?.Name == XName.Get("pivotSource", ChartNamespace))
                     {
-                        locations.Add(new FormulaLocation(FormulaLocationKind.Content, "pivot chart", sheet, element.Value, PivotChartSource(element.Value)));
+                        pivotSource(element.Value);
                     }
                 }
 
@@ -208,7 +226,7 @@ internal static class OpenXmlFormulaLocations
             case ChartExContentType:
                 foreach (XElement element in Load(part).Descendants(XName.Get("f", ChartExNamespace)))
                 {
-                    Add(FormulaLocationKind.Content, "chart", element.Value);
+                    add(FormulaLocationKind.Content, "chart", element.Value);
                 }
 
                 break;
@@ -220,7 +238,7 @@ internal static class OpenXmlFormulaLocations
                     {
                         if ((string?)element.Attribute(attribute) is { Length: > 0 } formula)
                         {
-                            Add(FormulaLocationKind.Content, "form control", formula);
+                            add(FormulaLocationKind.Content, "form control", formula);
                         }
                     }
                 }
@@ -228,17 +246,17 @@ internal static class OpenXmlFormulaLocations
                 break;
 
             case VmlContentType:
-                ScanVml(part, (element, text) => Add(
+                ScanVml(part, (element, text) => add(
                     FormulaLocationKind.Content,
                     element == "FmlaPict" ? "linked picture" : "form control",
                     text));
                 break;
 
-            case PivotTableContentType:
-                (string text, FormulaReferences references) = PivotSource(part, model, usedPivotCaches);
-                locations.Add(new FormulaLocation(FormulaLocationKind.Content, "pivot table", sheet, text, references));
-                break;
+            default:
+                return false;
         }
+
+        return true;
     }
 
     // Reads each top-level child but the cells whole; they are small next to sheetData.

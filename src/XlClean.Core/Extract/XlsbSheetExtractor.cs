@@ -1199,7 +1199,7 @@ internal static class XlsbSheetExtractor
     /// exact bytes.
     /// </summary>
     /// <returns>Whether the part was rewritten.</returns>
-    private static bool RewritePart(
+    internal static bool RewritePart(
         PackagePart part,
         string workbookPath,
         Func<Biff12Reader, Stream, bool> copy,
@@ -1272,13 +1272,18 @@ internal sealed class NameRenumbering
     private readonly int[] newIndex;
 
     public NameRenumbering(XlsbExtractWorkbook workbook, ExtractTaintModel model)
+        : this(workbook, model.IsNameTainted)
+    {
+    }
+
+    public NameRenumbering(XlsbExtractWorkbook workbook, Func<int, bool> removed)
     {
         this.workbook = workbook;
         newIndex = new int[workbook.Names.Count];
         int next = 0;
         for (int index = 0; index < newIndex.Length; index++)
         {
-            newIndex[index] = model.IsNameTainted(index) ? -1 : next++;
+            newIndex[index] = removed(index) ? -1 : next++;
         }
     }
 
@@ -1288,7 +1293,7 @@ internal sealed class NameRenumbering
     /// changes.
     /// </summary>
     /// <exception cref="InvalidOperationException">A kept formula uses a deleted name; the taint model rules this out.</exception>
-    public Biff12Record Rewrite(Biff12Record record, IEnumerable<XlsbFormulaSpan> formulas)
+    public Biff12Record Rewrite(Biff12Record record, IEnumerable<XlsbFormulaSpan> formulas, bool requireReadable = false)
     {
         byte[]? data = null;
         foreach (XlsbFormulaSpan span in formulas)
@@ -1300,6 +1305,11 @@ internal sealed class NameRenumbering
             }
 
             XlsbTokens tokens = XlsbTokens.Walk(span.Tokens(record));
+            if (requireReadable && tokens.IsUnreadable)
+            {
+                throw ExtractFailureException.Unsupported("Cannot verify a formula while removing report names. Use --keep-metadata.");
+            }
+
             if (tokens.Names.Count == 0)
             {
                 continue;

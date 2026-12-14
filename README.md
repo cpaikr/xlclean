@@ -299,6 +299,12 @@ PowerShell은 `*.xlsx`를 풀어서 넘기지 않으므로 폴더 전체는 다�
 xlclean run --profile client --output .\out (Get-ChildItem *.xlsx)
 ```
 
+- `run`은 기본적으로 작성자, 마지막 편집자, 회사, 관리자, 사용자 지정 문서 속성,
+  통합 문서의 로컬 저장 경로(`absPath`), Office 추가 기능 작업창과 웹 확장,
+  `wrn.*` 이름, 빈 Power Query 컨테이너를 지웁니다. 이 단계를 건너뛰려면
+  `--keep-metadata`를 붙이세요. 남길 수식에서 `wrn.*` 이름을 참조하면
+  해당 파일의 출력을 중단합니다. 셀이나 메모 등에 개인정보가 남을 수 있으니
+  공유 전에 사본을 확인하세요.
 - `run`은 통합 문서마다 그 파일의 `_xlclean` 시트에서 같은 이름의 프로필을
   찾습니다. 시트나 프로필이 없는 파일은 `invalid-input`으로 실패하고 나머지는
   계속 처리합니다.
@@ -565,6 +571,8 @@ xlclean values `
     `{ "sheet", "range" }` 배열, 통합 문서 순서이며 범위는 `A1:F200` 형식이라
     `A:C`는 `A1:C1048576`이 됨), `removedCells`(남긴 시트에서 지운 셀 수).
     범위를 지정하지 않으면 `[]`와 `0`입니다.
+  - `run`의 `removedMetadata`에는 지운 항목의 종류만 기록합니다. 지운 항목이
+    없거나 `--keep-metadata`를 쓰면 빈 배열입니다.
   - `run`: `profile`(명령에 적은 이름), `extract`, `values`, `styles`. 각 단계는
     그 명령의 `changes`와 같은 객체이고, 프로필에 없는 단계는 `null`입니다.
 - `profiles`: `profiles` 명령에만 있습니다. 프로필마다 `name`,

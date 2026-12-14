@@ -261,11 +261,14 @@ internal static class CliApplication
         steps on.
 
         Usage:
-          xlclean run --profile <name> --output <directory> <workbook>...
+          xlclean run --profile <name> --output <directory> [--keep-metadata] <workbook>...
 
         Options:
               --profile <name>      Required profile; case ignored. Letters, digits,
                                     '-', and '_'.
+              --keep-metadata       Skip removal of author, last editor, company,
+                                    manager, custom properties, workbook absPath,
+                                    web extensions, wrn.* names and empty Power Query.
           -o, --output <directory>  Required destination directory.
           -h, --help                Show this help.
               --version             Show the version.
@@ -302,8 +305,8 @@ internal static class CliApplication
         Steps run in the order extract, values, styles on one temporary copy, whatever
         the order of the rows, and each is verified as its own command verifies it.
 
-        changes: profile (the name as given), extract, values, and styles, each the
-          changes object of that command, or null when the profile does not run it.
+        changes: profile (the name as given), extract, values, styles (each step's
+          changes or null if skipped), and removedMetadata (categories removed).
 
         Failure kinds: those of 'xlclean extract', 'xlclean values', and 'xlclean
           styles'. invalid-input also covers a workbook without an _xlclean sheet or
@@ -544,7 +547,10 @@ internal static class CliApplication
                     engines.Extract,
                     cancellationToken),
                 CliCommand.Run => RunProfile(
-                    new ProfileRunRequest(options.InputPaths, options.OutputDirectory!, options.ProfileName!),
+                    new ProfileRunRequest(options.InputPaths, options.OutputDirectory!, options.ProfileName!)
+                    {
+                        KeepMetadata = options.KeepMetadata,
+                    },
                     engines.Run,
                     cancellationToken),
                 CliCommand.Profiles => ListProfiles(
@@ -873,6 +879,7 @@ internal static class CliApplication
                 values.ExcludedSheetCount)
             : null);
         WriteObjectOrNull(writer, "styles", changes.Styles is { } styles ? () => WriteStylesChanges(writer, styles) : null);
+        WriteNames(writer, "removedMetadata", changes.RemovedMetadata);
     }
 
     private static void WriteProfile(Utf8JsonWriter writer, CleaningProfile profile)

@@ -36,6 +36,9 @@ public sealed class ProfileRunRequest
 
     /// <summary>Gets the profile to run, as requested; each output is named after it.</summary>
     public string ProfileName { get; }
+
+    /// <summary>Skips the final metadata cleanup for every file in this batch.</summary>
+    public bool KeepMetadata { get; init; }
 }
 
 /// <summary>Describes one immutable batch of workbooks whose profiles are listed.</summary>
@@ -73,7 +76,11 @@ public sealed record ProfileRunChanges(
     string Profile,
     SheetExtractionChanges Extract,
     ProfileValuesChanges? Values,
-    StyleCleanupChanges? Styles);
+    StyleCleanupChanges? Styles)
+{
+    /// <summary>Categories removed by metadata cleanup, without their private values.</summary>
+    public IReadOnlyList<string> RemovedMetadata { get; init; } = [];
+}
 
 /// <summary>
 /// What the formula-removal step of a profile changed. Each count means what it means in a
@@ -158,7 +165,7 @@ public static class ProfileEngine
                 request.InputPaths,
                 request.OutputDirectory,
                 $"_{request.ProfileName}",
-                workbook => Clean(workbook, request.ProfileName, cancellationToken),
+                workbook => Clean(workbook, request, cancellationToken),
                 progress,
                 cancellationToken),
             report => (report.Changes, report.Warnings),
@@ -231,8 +238,9 @@ public static class ProfileEngine
             })]);
     }
 
-    private static ProfileRunReport Clean(StagedWorkbook workbook, string profileName, CancellationToken cancellationToken)
+    private static ProfileRunReport Clean(StagedWorkbook workbook, ProfileRunRequest request, CancellationToken cancellationToken)
     {
+        string profileName = request.ProfileName;
         WorkbookRules rules = RuleSheetReader.Read(workbook.Path, workbook.Format, cancellationToken);
         CleaningProfile profile = rules.Profiles.FirstOrDefault(candidate => string.Equals(candidate.Name, profileName, StringComparison.OrdinalIgnoreCase)) ??
             throw new RuleSheetException(rules.Profiles.Count == 0
@@ -265,7 +273,10 @@ public static class ProfileEngine
                         values.RemovedTableFormulaDefinitionCount,
                         values.ProcessedSheetCount,
                         values.ExcludedSheetCount),
-                styles?.Changes),
+                styles?.Changes)
+            {
+                RemovedMetadata = request.KeepMetadata ? [] : workbook.Apply(new MetadataOperation()),
+            },
             [.. warnings]);
     }
 
@@ -307,6 +318,32 @@ public static class ProfileEngine
             Array.AsReadOnly(names),
             rules.Ranges.ToDictionary(range => range.Sheet, range => range.Range, StringComparer.OrdinalIgnoreCase).AsReadOnly(),
             rules.KeepVbaProject);
+    }
+
+    private sealed class MetadataOperation : IWorkbookOperation<IReadOnlyList<string>>
+    {
+        public IReadOnlyList<string> Transform(WorkbookFile file, CancellationToken cancellationToken)
+        {
+            List<string> removed = [.. MetadataCleaner.Clean(file.Path)];
+            cancellationToken.ThrowIfCancellationRequested();
+            (int names, bool path) = MetadataNames.Clean(file.Path, cancellationToken);
+            if (path)
+            {
+                removed.Add("absPath");
+            }
+
+            if (names > 0)
+            {
+                removed.Add("wrn.*");
+            }
+
+            return removed.AsReadOnly();
+        }
+
+        public void Verify(WorkbookFile file, IReadOnlyList<string> changes, CancellationToken cancellationToken)
+        {
+            // The pipeline reopens the finished package before publication.
+        }
     }
 
     private sealed record ProfileRunReport(ProfileRunChanges Changes, IReadOnlyList<string> Warnings);

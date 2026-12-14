@@ -140,8 +140,8 @@ xlclean profiles <workbook>...
   hand, since the tool never modifies a source, and this command is the way to
   check it before a run.
 - Result JSON: `command` is `run` or `profiles`. For `run`, `changes` is
-  `{ "profile", "extract", "values", "styles" }`, where each step holds the
-  object its own command reports today, or `null` when the profile does not
+  `{ "profile", "extract", "values", "styles", "removedMetadata" }`. Each step
+  holds its command's changes object, or `null` when the profile does not
   run it. Warnings from every step are merged into `warnings`.
 
 ## Order
@@ -207,6 +207,9 @@ isolation of failures but writes nothing.
 
 ### `run`
 
+- Metadata cleanup runs last on the staged copy. `changes.removedMetadata`
+  lists removed categories and is empty when nothing was removed or
+  `--keep-metadata` skipped cleanup. The flag applies to the whole batch.
 - The output name and `changes.profile` use the name as typed after
   `--profile`. `profiles` lists the name as its first row writes it.
 - A `--profile` name no profile could have is a usage error (exit 2).
