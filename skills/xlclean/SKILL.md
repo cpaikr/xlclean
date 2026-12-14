@@ -122,8 +122,8 @@ or a failure to start.
 ## Run and interpret
 
 Pass every workbook of the request in one invocation with an explicit
-`--output` directory; quote paths. Capture the exit status and stdout. Stdout
-is one JSON document; stderr stays empty.
+`--output` directory (`profiles` takes none); quote paths. Capture the exit
+status and stdout. Stdout is one JSON document; stderr stays empty.
 
 | Exit | Meaning | Next step |
 | --- | --- | --- |

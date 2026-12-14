@@ -405,7 +405,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
   the Linux archive outside CI, and the released outputs in Excel (the same
   code was opened in Excel before the release).
 - `run` and `profiles` (2026-12-14, branch `claude/feat-profiles-e43b64`, not
-  released): 1198 tests pass (Core 973, CLI 143, App 42, Update 40). Excel 16,
+  released): 1200 tests pass (Core 975, CLI 143, App 42, Update 40). Excel 16,
   in its own hidden instance, built a workbook with a table, a chart, an array
   formula, defined names, a conditional format, 40 unused styles, and a hidden
   `_xlclean` sheet with five profiles, and saved it as `.xlsx`, `.xlsm`, and
