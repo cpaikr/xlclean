@@ -274,7 +274,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   links, several external workbooks in one file, totals-row formula removal in
   `.xlsb`, and real-world samples.
 - `extract` VBA removal (2026-12-14, branch `feat/extract-drop-vba`, before
-  the 4.3.0 release): 693 tests pass (Core 512, CLI 100, App 41, Update 40). No real
+  the 4.3.0 release): 693 tests pass (Core 512, CLI 100, App 41, Update 40).
+  No real
   VBA project could be made on this machine: form controls and dialog sheets
   do not create one, ActiveX insertion is blocked, and the VBA object model
   is not trusted and was not scripted. The Excel round trip therefore used
