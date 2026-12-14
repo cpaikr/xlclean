@@ -169,6 +169,23 @@ public sealed class ExtractTaintModelTests
     private static DefinedNameInfo Name(string name, string formula, int? localSheet = null) =>
         new(name, localSheet, OpenXmlFormulaScanner.Scan(formula));
 
+    [TestMethod]
+    public void SourceOrderShowsASpanOverASheetTheOutputLacks()
+    {
+        ExtractTaintModel source = Model(removed: []);
+        string[] keptSheets = ["Jan", "Mar", "Summary"];
+        ExtractTaintModel output = new(keptSheets, [], [], []);
+
+        // In the output Jan and Mar are neighbours, so its own model sees nothing wrong.
+        FormulaReferences span = OpenXmlFormulaScanner.Scan("SUM(Jan:Mar!A1)");
+        Assert.IsFalse(output.Classify(span, 2).Tainted);
+        Assert.IsTrue(source.SpansSheetMissingFrom(span, output));
+
+        Assert.IsFalse(source.SpansSheetMissingFrom(OpenXmlFormulaScanner.Scan("SUM(Mar:Summary!A1)"), output));
+        Assert.IsFalse(source.SpansSheetMissingFrom(OpenXmlFormulaScanner.Scan("Jan!A1+Mar!A1"), output));
+        Assert.IsTrue(source.SpansSheetMissingFrom(OpenXmlFormulaScanner.Scan("SUM(Jan:Nowhere!A1)"), output));
+    }
+
     private static ExtractTaintModel Model(int[] removed, params DefinedNameInfo[] names) =>
         new(Sheets, removed, names, []);
 

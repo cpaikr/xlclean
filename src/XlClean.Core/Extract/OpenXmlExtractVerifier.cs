@@ -676,18 +676,10 @@ internal static class OpenXmlExtractVerifier
             }
 
             // The output's own order cannot show a removed middle sheet; the source's can.
-            foreach (SheetSpan span in references.Sheets.Where(span => span.Last is not null))
+            if (sourceModel.SpansSheetMissingFrom(references, outputModel))
             {
-                int first = sourceModel.FindSheet(span.First) ?? -1;
-                int last = sourceModel.FindSheet(span.Last!) ?? -1;
-                for (int index = Math.Min(first, last); index <= Math.Max(first, last); index++)
-                {
-                    if (index < 0 || outputModel.FindSheet(sourceModel.SheetNames[index]) is null)
-                    {
-                        throw new ExtractVerificationException(
-                            $"The {where} spans sheets of the source that the output does not have: '{text}'.");
-                    }
-                }
+                throw new ExtractVerificationException(
+                    $"The {where} spans sheets of the source that the output does not have: '{text}'.");
             }
 
             int? sourceSheet = outputSheet is int position ? sourceModel.FindSheet(outputBook.Sheets[position].Name) : null;

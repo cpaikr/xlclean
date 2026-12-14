@@ -135,6 +135,29 @@ internal sealed class ExtractTaintModel
     /// <summary>Gets a value indicating whether the sheet at <paramref name="position"/> is removed.</summary>
     public bool IsRemoved(int position) => removed[position];
 
+    /// <summary>
+    /// Gets a value indicating whether a 3-D span of <paramref name="references"/> covers, by
+    /// this model's sheet order, a sheet that <paramref name="other"/> does not have. A model of
+    /// the output alone cannot see a removed middle sheet; the source's order can.
+    /// </summary>
+    public bool SpansSheetMissingFrom(FormulaReferences references, ExtractTaintModel other)
+    {
+        foreach (SheetSpan span in references.Sheets.Where(span => span.Last is not null))
+        {
+            int first = FindSheet(span.First) ?? -1;
+            int last = FindSheet(span.Last!) ?? -1;
+            for (int index = Math.Min(first, last); index <= Math.Max(first, last); index++)
+            {
+                if (index < 0 || other.FindSheet(SheetNames[index]) is null)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Finds a sheet's workbook position by name.</summary>
     public int? FindSheet(string name) =>
         sheetPositions.TryGetValue(name, out int position) ? position : null;

@@ -663,6 +663,7 @@ internal static class XlsbExtractVerifier
         ExtractTaintModel spillModel,
         bool[] removedSources)
     {
+        private readonly ExtractTaintModel sourceOrder = source.CreateModel([]);
         private string? spillUser;
 
         /// <summary>Fails when a frozen array anchor leaves a spill reference behind.</summary>
@@ -682,6 +683,13 @@ internal static class XlsbExtractVerifier
             {
                 throw new ExtractVerificationException(
                     $"The {where} reads something the output does not have or another workbook: '{location.Text}'.");
+            }
+
+            // The output's own order cannot show a removed middle sheet; the source's can.
+            if (sourceOrder.SpansSheetMissingFrom(location.References, outputModel))
+            {
+                throw new ExtractVerificationException(
+                    $"The {where} spans sheets of the source that the output does not have: '{location.Text}'.");
             }
 
             if (spillModel.Classify(location.References, location.Sheet).Tainted)

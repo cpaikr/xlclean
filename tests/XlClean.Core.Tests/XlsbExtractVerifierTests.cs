@@ -401,6 +401,41 @@ public sealed class XlsbExtractVerifierTests
         AssertStructure(records, "owns a shared or array formula");
     }
 
+    [TestMethod]
+    public void RelationshipKeptAfterItsTargetWasRemovedFails()
+    {
+        // The thumbnail part may go, but then its relationship must go with it.
+        Uri thumbnail = new("/docProps/thumbnail.jpeg", UriKind.Relative);
+        string source = Copy("ExtractMain.xlsb", testDirectory);
+        string relationshipId;
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            using (Stream content = package.CreatePart(thumbnail, "image/jpeg").GetStream(FileMode.Create, FileAccess.Write))
+            {
+                content.Write([0xFF, 0xD8]);
+            }
+
+            relationshipId = package.CreateRelationship(
+                thumbnail,
+                System.IO.Packaging.TargetMode.Internal,
+                SheetExtractionEngine.ThumbnailRelationship).Id;
+        }
+
+        (string output, SheetExtractionChanges changes) = Extract(source, SummaryAndCalc);
+        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, changes, CancellationToken.None);
+
+        using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(output, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            package.CreateRelationship(
+                thumbnail,
+                System.IO.Packaging.TargetMode.Internal,
+                SheetExtractionEngine.ThumbnailRelationship,
+                relationshipId);
+        }
+
+        AssertFails(source, output, changes, "whose target '/docProps/thumbnail.jpeg' was removed");
+    }
+
     private static void AssertFails(string source, string output, SheetExtractionChanges changes, string message)
     {
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(

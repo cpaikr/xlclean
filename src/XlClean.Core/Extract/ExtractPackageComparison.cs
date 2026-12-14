@@ -144,6 +144,37 @@ internal static class ExtractPackageComparison
             {
                 throw new ExtractVerificationException($"Part '{outputPart.Uri}' is left behind with nothing referring to it.");
             }
+
+            RequireTargets(source, output, $"part '{outputPart.Uri}'", outputPart.Uri, outputPart.GetRelationships());
+        }
+
+        RequireTargets(source, output, "the package", root, output.GetRelationships());
+    }
+
+    /// <summary>
+    /// A part the extraction may delete must lose its relationship too: a kept relationship
+    /// whose target existed in the source has to find it in the output.
+    /// </summary>
+    private static void RequireTargets(
+        Package source,
+        Package output,
+        string owner,
+        Uri ownerUri,
+        PackageRelationshipCollection relationships)
+    {
+        foreach (PackageRelationship relationship in relationships)
+        {
+            if (relationship.TargetMode != TargetMode.Internal)
+            {
+                continue;
+            }
+
+            Uri target = PackUriHelper.ResolvePartUri(ownerUri, relationship.TargetUri);
+            if (source.PartExists(target) && !output.PartExists(target))
+            {
+                throw new ExtractVerificationException(
+                    $"The relationships of {owner} keep '{relationship.Id}', whose target '{target}' was removed.");
+            }
         }
     }
 
