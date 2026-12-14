@@ -150,8 +150,14 @@ internal static class CliApplication
         and cell watches wholly outside it are dropped; and the used range shrinks
         to the cells left. Column widths, views, print settings, and protection
         stay. A formula that reads a cell outside the area, or whose array, shared
-        formula, or data table reaches outside it, is frozen; so is a defined name
-        that reads outside it, or one with a relative reference to such a sheet.
+        formula, or data table reaches outside it, is frozen. While any --range is
+        set, a formula on every kept sheet is also frozen when it calls OFFSET,
+        SUMIF, AVERAGEIF, LOOKUP, CELL, ABSREF, ACTIVE.CELL, or SELECTION, or joins
+        a computed operand with ':' (A1:INDEX(B:B,5)), because what it reads is not
+        written in it. A defined name is removed when it reads outside an area,
+        does either of those, holds a relative reference to a sheet named by
+        --range, or holds an unqualified or bare '!' reference (!A1), which reads
+        whatever sheet uses the name.
 
         Frozen: a formula on a kept sheet that reads a removed sheet (also through a
         3-D range spanning one, a table on one, or a defined name that reads one),
@@ -194,18 +200,19 @@ internal static class CliApplication
           model, or pivot tables outside the sheets; .xlsb custom views and records
           this tool does not know; with --range, a table, pivot table, auto filter,
           drawing, comment, control, sparkline, or scenario not fully inside the
-          area, other content that crosses its edge, custom views, content this
-          tool cannot place on the sheet, or an .xlsb workbook).
+          area, other content that crosses its edge, custom views, or content
+          this tool cannot place on the sheet).
 
         Warnings: manual calculation mode; formulas frozen because they call
         INDIRECT; conditional formats, data validations, or other formulas outside
         the cells that call INDIRECT and were kept unchecked; hyperlinks to removed
-        sheets; formulas frozen because they call functions from the removed VBA
-        project (count), and such formulas kept outside the cells (count); the VBA
-        project was removed; shapes or controls on the kept sheets that no longer
-        run their macros (count); a custom ribbon whose macro
-        buttons no longer work; with --keep-vba, the kept project was not checked
-        and may refer to removed sheets.
+        sheets; with --range, hyperlinks to deleted cells outside the kept areas;
+        formulas frozen because they call functions from the removed VBA project
+        (count), and such formulas kept outside the cells (count); the VBA project
+        was removed; shapes or controls on the kept sheets that no longer run
+        their macros (count); a custom ribbon whose macro buttons no longer work;
+        with --keep-vba, the kept project was not checked and may refer to
+        removed sheets.
 
         The tool does not calculate formulas. Recalculate and save workbooks in
         Excel before use.
