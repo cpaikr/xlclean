@@ -137,7 +137,6 @@ internal static class CliApplication
                                     (A1, A1:F200, A:C, or 1:10; no '$'); repeat for other
                                     sheets. Cells keep their addresses. Split at the last
                                     '!'. A sheet is named once, by --sheet or --range.
-                                    .xlsx and .xlsm only.
               --keep-vba            Keep the VBA project unchanged instead of removing it.
           -h, --help                Show this help.
               --version             Show the version.

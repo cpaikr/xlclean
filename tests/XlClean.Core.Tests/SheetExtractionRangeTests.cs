@@ -498,14 +498,17 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
-    public async Task RangesAreNotYetSupportedForBinaryWorkbooks()
+    public async Task RangesAreSupportedForBinaryWorkbooks()
     {
+        // The .xlsb rules and their parity with these are in XlsbSheetExtractionRangeTests.
         string input = Path.Combine(testDirectory, "Main.xlsb");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ExtractMain.xlsb"), input);
 
-        SheetExtractionFileResult result = await Extract(input, ["Summary"], ("Summary", "A1:B2"));
+        SheetExtractionFileResult result = await Extract(input, ["Data", "Summary", "Calc", "Middle", "Last"], ("Summary", "A1:H20"));
 
-        AssertFailedWithoutOutput(result, WorkbookFailureKind.UnsupportedWorkbookContent, ".xlsb");
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual("Summary=A1:H20", string.Join(',', result.Changes!.KeptRanges.Select(range => $"{range.Sheet}={range.Range}")));
+        Assert.AreEqual(49, result.Changes.RemovedCells);
     }
 
     [TestMethod]

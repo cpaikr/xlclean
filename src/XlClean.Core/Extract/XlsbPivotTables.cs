@@ -136,9 +136,23 @@ internal static class XlsbPivotTables
             return ("a range without a sheet", FormulaReferences.Unreadable);
         }
 
+        // The range is an RfX (rwFirst, rwLast, colFirst, colLast); one that cannot be read is
+        // reported as a computed range, which taints while any sheet is limited, as in .xlsx.
         record.RequireLength(offset + 16);
         FormulaReferences.Builder references = new();
         references.AddSheet(new SheetSpan(sheet, null));
+        uint firstRow = record.ReadUInt32(offset);
+        uint lastRow = record.ReadUInt32(offset + 4);
+        uint firstColumn = record.ReadUInt32(offset + 8);
+        uint lastColumn = record.ReadUInt32(offset + 12);
+        if (firstRow <= lastRow && lastRow < CellArea.MaximumRow && firstColumn <= lastColumn && lastColumn < CellArea.MaximumColumn)
+        {
+            CellArea area = new((int)firstRow + 1, (int)firstColumn + 1, (int)lastRow + 1, (int)lastColumn + 1);
+            references.AddArea(AreaReference.Fixed(new SheetSpan(sheet, null), area));
+            return ($"{sheet}!{area}", references.Build());
+        }
+
+        references.MarkComputedRange();
         return (sheet, references.Build());
     }
 }

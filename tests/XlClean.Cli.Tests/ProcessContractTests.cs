@@ -223,19 +223,23 @@ public sealed class ProcessContractTests
     }
 
     [TestMethod]
-    public async Task ExtractRejectsARangeOnABinaryWorkbook()
+    public async Task ExtractLimitsABinaryWorkbookToARange()
     {
         string input = Path.Combine(workingDirectory, "External.xlsb");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ExtractExternal.xlsb"), input);
 
         ProcessResult result = await Run("extract", "--output", Path.Combine(workingDirectory, "out"), "--range", "keep!A1:B2", input);
 
-        Assert.AreEqual(1, result.ExitCode, result.StandardOutputText);
+        Assert.AreEqual(0, result.ExitCode, result.StandardOutputText);
         using JsonDocument document = ParseSingleDocument(result);
         JsonElement file = document.RootElement.GetProperty("files")[0];
-        Assert.AreEqual("unsupported-workbook-content", file.GetProperty("failure").GetProperty("kind").GetString());
-        StringAssert.Contains(file.GetProperty("failure").GetProperty("message").GetString(), ".xlsb");
-        Assert.AreEqual(JsonValueKind.Null, file.GetProperty("output").ValueKind);
+        JsonElement changes = file.GetProperty("changes");
+        Assert.AreEqual("Keep", changes.GetProperty("keptRanges")[0].GetProperty("sheet").GetString());
+        Assert.AreEqual("A1:B2", changes.GetProperty("keptRanges")[0].GetProperty("range").GetString());
+
+        // Keep has cells in A1:A4 and B1; rows 3 and 4 go.
+        Assert.AreEqual(2, changes.GetProperty("removedCells").GetInt32());
+        Assert.AreEqual("External_시트추출.xlsb", Path.GetFileName(file.GetProperty("output").GetString()));
     }
 
     [TestMethod]

@@ -310,7 +310,12 @@ internal sealed class XlsbExtractWorkbook
     /// <param name="removedSheets">Positions of the sheets the output will not have.</param>
     /// <param name="spillAnchorsFrozen">Whether every use of the spill operator is tainted.</param>
     /// <param name="userFunctionsRemoved">Whether the VBA project is removed, so calls to functions Excel does not define freeze.</param>
-    public ExtractTaintModel CreateModel(IEnumerable<int> removedSheets, bool spillAnchorsFrozen = false, bool userFunctionsRemoved = false)
+    /// <param name="keptRanges">The kept range of each limited sheet, by position; none by default.</param>
+    public ExtractTaintModel CreateModel(
+        IEnumerable<int> removedSheets,
+        bool spillAnchorsFrozen = false,
+        bool userFunctionsRemoved = false,
+        IReadOnlyDictionary<int, CellArea>? keptRanges = null)
     {
         List<TableInfo> tables = [];
         foreach (XlsbTable table in Tables)
@@ -328,7 +333,8 @@ internal sealed class XlsbExtractWorkbook
             [.. Names.Select(name => name.Info)],
             tables,
             spillAnchorsFrozen,
-            userFunctionsRemoved);
+            userFunctionsRemoved,
+            keptRanges);
     }
 
     /// <summary>
@@ -400,6 +406,34 @@ internal sealed class XlsbExtractWorkbook
             }
 
             builder.AddSheet(new SheetSpan(Sheets[first].Name, first == last ? null : Sheets[last].Name));
+        }
+
+        // The Xti of every 3-D area was resolved with the sheet tokens above.
+        foreach (XlsbAreaToken area in tokens.Areas)
+        {
+            SheetSpan? span = null;
+            if (area.Ixti is { } ixti)
+            {
+                (XlsbSupportingLinkKind? kind, int first, int last) = ResolveXti(ixti);
+                if (kind == XlsbSupportingLinkKind.ExternalWorkbook)
+                {
+                    continue;
+                }
+
+                span = new SheetSpan(Sheets[first].Name, first == last ? null : Sheets[last].Name);
+            }
+
+            builder.AddArea(new AreaReference(span, area.First, area.Last));
+        }
+
+        if (tokens.CallsOffset)
+        {
+            builder.MarkOffset();
+        }
+
+        if (tokens.UsesComputedRange)
+        {
+            builder.MarkComputedRange();
         }
 
         foreach (XlsbNameToken token in tokens.Names)

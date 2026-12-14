@@ -48,6 +48,7 @@ internal static class XlsbSheetExtractor
     public static SheetExtractionEngine.SheetExtractionReport Transform(
         WorkbookFile file,
         IReadOnlyList<string> sheetNames,
+        IReadOnlyDictionary<string, CellArea> keptRanges,
         bool keepVbaProject,
         CancellationToken cancellationToken)
     {
@@ -56,12 +57,12 @@ internal static class XlsbSheetExtractor
         XlsbExtractWorkbook workbook = XlsbExtractWorkbook.Read(package, cancellationToken);
         RejectUnsupportedParts(package, workbook.WorkbookPart);
 
-        SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
+        SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames, keptRanges);
         HashSet<int> kept = [.. selection.Kept];
 
         // Without the project, a call to a function it may define shows #NAME? after recalculation.
         bool userFunctionsRemoved = !keepVbaProject && ExtractVbaProject.ProjectRelationships(workbook.WorkbookPart).Any();
-        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved);
+        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved, keptRanges: selection.KeptRanges);
         List<FormulaLocation> locations = [];
         HashSet<uint> usedStrings = [];
         long stringReferences = 0;
@@ -70,11 +71,16 @@ internal static class XlsbSheetExtractor
         // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
         if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved);
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved, selection.KeptRanges);
             locations.Clear();
             usedStrings.Clear();
             stringReferences = 0;
             plans = ReadSheets(workbook, selection, model, locations, usedStrings, ref stringReferences, cancellationToken);
+        }
+
+        foreach ((int sheet, CellArea range) in selection.KeptRanges)
+        {
+            XlsbKeptRange.CheckParts(workbook.Sheets[sheet].Part!, range, workbook.Sheets[sheet].Name, cancellationToken);
         }
 
         NameRenumbering names = new(workbook, model);
@@ -93,8 +99,10 @@ internal static class XlsbSheetExtractor
             .Locations);
         (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) = CheckLocations(workbook, model, locations);
 
-        // A what-if data table recalculates from cells that may now be frozen.
-        bool anyFrozen = frozenTableFormulas > 0 || plans.Values.Any(plan => plan.FrozenCells > 0);
+        // A what-if data table recalculates from cells that may now be frozen. Deleted cells alone
+        // freeze none, as in .xlsx; a data table that reaches outside a kept range freezes all.
+        bool anyFrozen = frozenTableFormulas > 0 || plans.Values.Any(plan => plan.FrozenCells > 0 || plan.FreezesDataTables);
+        int removedCells = plans.Values.Sum(plan => plan.RemovedCells);
 
         PackagePart? sharedStrings = XlsbPackage
             .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
@@ -117,7 +125,7 @@ internal static class XlsbSheetExtractor
             XlsbSheet worksheet = workbook.Sheets[sheet];
             file.ReportWorksheet(worksheet.Name);
             (int sheetFrozen, int sheetIndirect, int sheetUserFunctions, bool changed) = RewriteSheet(
-                workbook, worksheet, plans[sheet], model, names, stringMap, anyFrozen, file.Path, cancellationToken);
+                workbook, worksheet, plans[sheet], selection.KeptRanges.GetValueOrDefault(sheet), model, names, stringMap, anyFrozen, file.Path, cancellationToken);
             frozen += sheetFrozen;
             frozenForIndirect += sheetIndirect;
             frozenForUserFunctions += sheetUserFunctions;
@@ -151,7 +159,7 @@ internal static class XlsbSheetExtractor
             warnings.Add(CachedFormulaValue.ManualCalculationWarning);
         }
 
-        bool requestFullCalculation = selection.Removed.Count > 0 || frozen > 0 || frozenTableFormulas > 0 ||
+        bool requestFullCalculation = selection.Removed.Count > 0 || frozen > 0 || frozenTableFormulas > 0 || removedCells > 0 ||
             workbook.Names.Where((_, index) => model.IsNameTainted(index)).Any() ||
             workbook.SupportingLinks.Any(link => link.Kind == XlsbSupportingLinkKind.ExternalWorkbook);
         (int removedNames, int removedExternalLinks) = RewriteWorkbookPart(
@@ -207,7 +215,13 @@ internal static class XlsbSheetExtractor
                 removedNames,
                 removedExternalLinks,
                 frozenTableFormulas,
-                removedVbaProject),
+                removedVbaProject)
+            {
+                KeptRanges = Array.AsReadOnly([.. selection.Kept
+                    .Where(selection.KeptRanges.ContainsKey)
+                    .Select(sheet => new SheetRange(workbook.Sheets[sheet].Name, selection.KeptRanges[sheet]))]),
+                RemovedCells = removedCells,
+            },
             warnings.AsReadOnly(),
             indirectLocations,
             userFunctionLocations);
@@ -265,7 +279,7 @@ internal static class XlsbSheetExtractor
         int userFunctions = 0;
         foreach (FormulaLocation location in locations)
         {
-            FormulaTaint taint = model.Classify(location.References, location.Sheet);
+            FormulaTaint taint = model.Classify(location.References, location.Sheet, location.Shift);
             if (!taint.Tainted)
             {
                 if (taint.CallsIndirect && location.Kind == FormulaLocationKind.Content)
@@ -289,7 +303,7 @@ internal static class XlsbSheetExtractor
 
             throw ExtractFailureException.Unsupported(
                 $"Sheet '{workbook.Sheets[location.Sheet].Name}' has a {location.Description} that reads a removed sheet, " +
-                $"another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
+                $"a cell outside a kept range, another workbook, or a removed defined name, or that this tool cannot read: '{location.Text}'.");
         }
 
         return (hyperlinks, indirect, userFunctions);
@@ -307,7 +321,15 @@ internal static class XlsbSheetExtractor
         Dictionary<int, SheetPlan> plans = [];
         foreach (int sheet in selection.Kept)
         {
-            plans.Add(sheet, ReadSheet(workbook, workbook.Sheets[sheet], model, locations, usedStrings, ref stringReferences, cancellationToken));
+            plans.Add(sheet, ReadSheet(
+                workbook,
+                workbook.Sheets[sheet],
+                selection.KeptRanges.GetValueOrDefault(sheet),
+                model,
+                locations,
+                usedStrings,
+                ref stringReferences,
+                cancellationToken));
         }
 
         return plans;
@@ -339,9 +361,13 @@ internal static class XlsbSheetExtractor
         }
     }
 
+    // On a limited sheet the cells and rows outside the range are counted and passed over, the
+    // content around the cells is judged now so a file that fails changes nothing, and locations
+    // that the transform drops wholly outside the range are not read.
     private static SheetPlan ReadSheet(
         XlsbExtractWorkbook workbook,
         XlsbSheet sheet,
+        CellArea? range,
         ExtractTaintModel model,
         List<FormulaLocation> locations,
         HashSet<uint> usedStrings,
@@ -354,21 +380,56 @@ internal static class XlsbSheetExtractor
         string part = $"Sheet '{sheet.Name}'";
         uint row = 0;
 
+        // Positions matter only while a sheet is limited; without one nothing reads them, so a
+        // workbook extracted without ranges is read exactly as before.
+        bool placed = model.HasLimitedSheets;
+        IReadOnlyList<CellArea>? conditionalFormat = null;
+        List<Biff12Record>? around = range is null ? null : [];
+        bool inCells = false;
+
         // The formula cell the current record directly follows: its position, its own taint
-        // (null for a PtgExp cell), and the anchor a PtgExp cell names.
-        (uint Row, uint Column, FormulaTaint? Taint, (uint, uint)? Anchor)? previous = null;
+        // (null for a PtgExp cell), the anchor a PtgExp cell names, and whether it is deleted.
+        (uint Row, uint Column, FormulaTaint? Taint, (uint, uint)? Anchor, bool Outside)? previous = null;
         List<(uint Row, uint Column, (uint, uint) Anchor)> unresolvedMembers = [];
-        long count = 0;
-        while (reader.TryRead(out Biff12Record record))
+        IEnumerable<Biff12Record> records = Read(reader, cancellationToken);
+        foreach ((Biff12Record record, bool outside) in range is null
+            ? records.Select(record => (record, false))
+            : XlsbKeptRange.PlaceCells(records, range, sheet.Name))
         {
-            if (++count % 4096 == 0)
+            XlsbSheetRecordRole role = XlsbExtractRecords.SheetRole(record.Type);
+            (uint Row, uint Column, FormulaTaint? Taint, (uint, uint)? Anchor, bool Outside)? formulaCell = previous;
+            previous = null;
+            if (around is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                if (record.Type is XlsbExtractRecords.BeginSheetData or XlsbExtractRecords.EndSheetData)
+                {
+                    inCells = record.Type == XlsbExtractRecords.BeginSheetData;
+                }
+                else if (!inCells)
+                {
+                    around.Add(record);
+                }
             }
 
-            XlsbSheetRecordRole role = XlsbExtractRecords.SheetRole(record.Type);
-            (uint Row, uint Column, FormulaTaint? Taint, (uint, uint)? Anchor)? formulaCell = previous;
-            previous = null;
+            if (range is not null && XlsbExtractRecords.IsCell(record.Type))
+            {
+                if (outside)
+                {
+                    plan.RemovedCells++;
+                }
+                else
+                {
+                    CellArea cell = CellArea.Cell((int)row + 1, (int)record.ReadUInt32(0) + 1);
+                    plan.KeptExtent = plan.KeptExtent?.Union(cell) ?? cell;
+                }
+            }
+
+            if (placed)
+            {
+                conditionalFormat = XlsbKeptRange.ConditionalFormatAreas(record) ??
+                    (record.Type is XlsbExtractRecords.EndConditionalFormatting or XlsbExtractRecords.EndConditionalFormatting14 ? null : conditionalFormat);
+            }
+
             switch (role)
             {
                 case XlsbSheetRecordRole.Unknown:
@@ -386,27 +447,28 @@ internal static class XlsbSheetExtractor
                 case XlsbSheetRecordRole.CellFormula:
                     {
                         XlsbFormulaSpan span = XlsbExtractRecords.CellFormula(record);
-                        XlsbTokens tokens = XlsbTokens.Walk(span.Tokens(record));
                         uint column = record.ReadUInt32(0);
+                        XlsbTokens tokens = XlsbTokens.Walk(span.Tokens(record), new XlsbFormulaOrigin((int)row + 1, (int)column + 1));
                         if (tokens.SharedRow is uint anchorRow)
                         {
+                            // A deleted cell is not frozen.
                             (uint, uint) anchor = (anchorRow, SharedColumn(record, span));
-                            if (plan.Ranges.ContainsKey(anchor))
+                            if (!outside && plan.Ranges.ContainsKey(anchor))
                             {
                                 plan.FrozenCells += plan.MemberTaint(anchor, row, column).Freezes ? 1 : 0;
                             }
-                            else
+                            else if (!outside)
                             {
                                 unresolvedMembers.Add((row, column, anchor));
                             }
 
-                            previous = (row, column, null, anchor);
+                            previous = (row, column, null, anchor, outside);
                         }
                         else
                         {
                             FormulaTaint taint = model.Classify(workbook.References(tokens), sheet.Position);
-                            plan.FrozenCells += taint.Freezes ? 1 : 0;
-                            previous = (row, column, taint, null);
+                            plan.FrozenCells += taint.Freezes && !outside ? 1 : 0;
+                            previous = (row, column, taint, null, outside);
                         }
 
                         break;
@@ -422,7 +484,22 @@ internal static class XlsbSheetExtractor
 
                         (uint, uint) anchor = (cell.Row, cell.Column);
                         XlsbFormulaSpan span = XlsbExtractRecords.RangeFormula(record);
-                        FormulaTaint taint = model.Classify(workbook.References(XlsbTokens.Walk(span.Tokens(record))), sheet.Position);
+                        bool shared = record.Type == XlsbExtractRecords.SharedFormula;
+                        XlsbFormulaOrigin origin = new((int)cell.Row + 1, (int)cell.Column + 1, Offsets: shared, Shared: shared);
+                        FormulaReferences references = workbook.References(XlsbTokens.Walk(span.Tokens(record), origin));
+
+                        // A shared formula is judged by its definition shifted over the group's
+                        // range. On a limited sheet a group or array range that is not fully inside
+                        // freezes, since its definition or some of its cells go.
+                        CellArea? box = placed ? XlsbExtractRecords.Rectangle(record, 0) : null;
+                        FormulaTaint taint = model.Classify(
+                            references,
+                            sheet.Position,
+                            shared && box is not null ? ReferenceShift.Over(box, origin.Row, origin.Column) : ReferenceShift.None);
+                        if (range is not null && !range.Contains(box!))
+                        {
+                            taint = taint.Or(Unreadable);
+                        }
 
                         // The range goes with its anchor cell: when that cell is frozen for its
                         // own formula, or shares another cell's formula, the range freezes too.
@@ -434,34 +511,57 @@ internal static class XlsbSheetExtractor
                             throw new InvalidDataException($"{part} defines two shared or array formulas at one cell.");
                         }
 
-                        plan.FreezesArrayAnchor |= taint.Freezes && record.Type == XlsbExtractRecords.ArrayFormula;
+                        // A deleted array anchor whose range reaches inside counts as frozen, which
+                        // only freezes more spill references.
+                        plan.FreezesArrayAnchor |= taint.Freezes && !shared && (!cell.Outside || range!.Intersects(box!));
 
                         break;
                     }
 
-                case XlsbSheetRecordRole.SharedStringCell:
+                case XlsbSheetRecordRole.DataTable when range is not null:
+                    plan.FreezesDataTables |= !XlsbKeptRange.DataTableInside(record, range);
+                    break;
+
+                case XlsbSheetRecordRole.SharedStringCell when !outside:
                     usedStrings.Add(SharedStringIndex(record));
                     stringReferences++;
                     break;
 
                 case XlsbSheetRecordRole.Location:
-                    // An empty formula is an absent one, such as the second formula of a list validation.
-                    foreach (XlsbFormulaSpan span in XlsbExtractRecords.LocationFormulas(record).Where(span => span.RgceLength > 0))
                     {
-                        locations.Add(new FormulaLocation(
-                            FormulaLocationKind.Content,
-                            XlsbExtractRecords.Describe(record.Type),
-                            sheet.Position,
-                            $"binary record {record.Type}",
-                            workbook.References(XlsbTokens.Walk(span.Tokens(record)))));
-                    }
+                        // The formulas of a conditional format or a validation are relative to its
+                        // cells; on a limited sheet one wholly outside is dropped, so not read.
+                        IReadOnlyList<CellArea>? areas = placed ? XlsbKeptRange.LocationAreas(record, conditionalFormat) : null;
+                        if (range is not null && areas is not null && OpenXmlKeptRange.IsWhollyOutside(areas, range))
+                        {
+                            break;
+                        }
 
-                    break;
+                        XlsbFormulaOrigin? origin = areas is null ? null : new XlsbFormulaOrigin(areas[0].FirstRow, areas[0].FirstColumn, Offsets: true);
+
+                        // An empty formula is an absent one, such as the second formula of a list validation.
+                        foreach (XlsbFormulaSpan span in XlsbExtractRecords.LocationFormulas(record).Where(span => span.RgceLength > 0))
+                        {
+                            locations.Add(new FormulaLocation(
+                                FormulaLocationKind.Content,
+                                XlsbExtractRecords.Describe(record.Type),
+                                sheet.Position,
+                                $"binary record {record.Type}",
+                                workbook.References(XlsbTokens.Walk(span.Tokens(record), origin)))
+                            {
+                                Shift = areas is null ? ReferenceShift.None : ReferenceShift.OverList(areas),
+                            });
+                        }
+
+                        break;
+                    }
 
                 case XlsbSheetRecordRole.Hyperlink:
                     // With a target, the location is a place in that target, not in this workbook.
+                    // On a limited sheet a hyperlink wholly outside is dropped.
                     if (XlsbExtractRecords.Hyperlink(record) is { Location: { Length: > 0 } location } hyperlink &&
-                        !OpenXmlFormulaLocations.HasExternalTarget(sheet.Part, hyperlink.RelationshipId))
+                        !OpenXmlFormulaLocations.HasExternalTarget(sheet.Part, hyperlink.RelationshipId) &&
+                        !(range is not null && !range.Intersects(XlsbExtractRecords.Rectangle(record, 0))))
                     {
                         locations.Add(new FormulaLocation(
                             FormulaLocationKind.Hyperlink,
@@ -480,13 +580,36 @@ internal static class XlsbSheetExtractor
             plan.FrozenCells += plan.MemberTaint(anchor, memberRow, memberColumn).Freezes ? 1 : 0;
         }
 
+        if (range is not null)
+        {
+            // Checked now so a file that fails changes nothing; pass 2 applies it again.
+            _ = XlsbKeptRange.Apply(XlsbKeptRange.Parse(around!, sheet.Name), range, sheet.Name, plan.KeptExtent, new());
+        }
+
         return plan;
     }
 
+    private static IEnumerable<Biff12Record> Read(Biff12Reader reader, CancellationToken cancellationToken)
+    {
+        long count = 0;
+        while (reader.TryRead(out Biff12Record record))
+        {
+            if (++count % 4096 == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            yield return record;
+        }
+    }
+
+    // On a limited sheet the records outside the range are dropped before the loop sees them
+    // (XlsbLimitedSheet), and the relationships of dropped hyperlinks no kept one uses go after.
     private static (int Frozen, int Indirect, int UserFunctions, bool Changed) RewriteSheet(
         XlsbExtractWorkbook workbook,
         XlsbSheet sheet,
         SheetPlan plan,
+        CellArea? range,
         ExtractTaintModel model,
         NameRenumbering names,
         Dictionary<uint, uint> stringMap,
@@ -497,6 +620,7 @@ internal static class XlsbSheetExtractor
         int frozen = 0;
         int indirect = 0;
         int userFunctions = 0;
+        XlsbLimitedSheet? limited = range is null ? null : new(range, plan.KeptExtent, sheet.Name);
         bool changed = RewritePart(sheet.Part!, workbookPath, (reader, output) =>
         {
             bool changed = false;
@@ -509,14 +633,9 @@ internal static class XlsbSheetExtractor
 
             // The formula cell the current record directly follows, and whether it stays a formula.
             (uint Row, uint Column, bool Kept)? previous = null;
-            long count = 0;
-            while (reader.TryRead(out Biff12Record record))
+            IEnumerable<Biff12Record> records = Read(reader, cancellationToken);
+            foreach (Biff12Record record in limited?.Filter(records) ?? records)
             {
-                if (++count % 4096 == 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-
                 if (record.Type == XlsbExtractRecords.CellMeta)
                 {
                     WritePending(output, ref pendingCellMeta, pendingValueMeta);
@@ -544,8 +663,8 @@ internal static class XlsbSheetExtractor
                     case XlsbSheetRecordRole.CellFormula:
                         {
                             XlsbFormulaSpan span = XlsbExtractRecords.CellFormula(record);
-                            XlsbTokens tokens = XlsbTokens.Walk(span.Tokens(record));
                             uint column = record.ReadUInt32(0);
+                            XlsbTokens tokens = XlsbTokens.Walk(span.Tokens(record), new XlsbFormulaOrigin((int)row + 1, (int)column + 1));
                             FormulaTaint taint = tokens.SharedRow is uint anchorRow
                                 ? plan.MemberTaint((anchorRow, SharedColumn(record, span)), row, column)
                                 : model.Classify(workbook.References(tokens), sheet.Position);
@@ -595,7 +714,7 @@ internal static class XlsbSheetExtractor
                             break;
                         }
 
-                    case XlsbSheetRecordRole.DataTable when dropDataTables:
+                    case XlsbSheetRecordRole.DataTable when dropDataTables || (range is not null && !XlsbKeptRange.DataTableInside(record, range)):
                         write = null;
                         frozen++;
                         break;
@@ -631,8 +750,16 @@ internal static class XlsbSheetExtractor
             }
 
             WritePending(output, ref pendingCellMeta, pendingValueMeta);
-            return changed;
+            return changed || limited?.Changed == true;
         }, cancellationToken);
+
+        foreach (string id in limited?.Hyperlinks.ToDelete ?? [])
+        {
+            if (sheet.Part!.RelationshipExists(id))
+            {
+                sheet.Part.DeleteRelationship(id);
+            }
+        }
 
         return (frozen, indirect, userFunctions, changed);
     }
@@ -711,10 +838,13 @@ internal static class XlsbSheetExtractor
         }, cancellationToken);
     }
 
+    // A column formula applies down the whole column, so a relative coordinate into a limited
+    // sheet has no known cell (shift null), as in .xlsx.
     private static bool TableFormulaFreezes(XlsbExtractWorkbook workbook, XlsbTable table, ExtractTaintModel model, Biff12Record record) =>
         model.Classify(
             workbook.References(XlsbTokens.Walk(XlsbExtractRecords.TableColumnFormula(record).Tokens(record))),
-            table.Sheet).Freezes;
+            table.Sheet,
+            shift: null).Freezes;
 
     /// <summary>
     /// Reads the kept pivot tables: the caches they use (BrtBeginSXView.idCache) and each cache's
@@ -1098,6 +1228,15 @@ internal static class XlsbSheetExtractor
 
         /// <summary>Gets or sets a value indicating whether an array formula freezes.</summary>
         public bool FreezesArrayAnchor { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether a data table reaches outside the kept range, which freezes every data table.</summary>
+        public bool FreezesDataTables { get; set; }
+
+        /// <summary>Gets or sets the number of cells outside the kept range, which pass 2 deletes.</summary>
+        public int RemovedCells { get; set; }
+
+        /// <summary>Gets or sets the extent of the cells inside the kept range; null when none is.</summary>
+        public CellArea? KeptExtent { get; set; }
 
         // A cell that shares a formula no range defines, or a range that does not cover it,
         // cannot be read, so it is frozen.

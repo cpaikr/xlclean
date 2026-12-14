@@ -69,8 +69,7 @@ public sealed class SheetExtractionRequest
     /// <summary>
     /// Gets the kept range of each limited sheet, by sheet name; empty by default, which keeps every
     /// cell of every kept sheet. Cells outside a sheet's range are deleted, and a kept formula
-    /// that may read one becomes its saved value. Ranges are not yet supported for .xlsb
-    /// workbooks, which then fail as unsupported content.
+    /// that may read one becomes its saved value.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// A range is null, or names a sheet that <see cref="SheetNames"/> lacks or that another range
@@ -389,14 +388,8 @@ public static class SheetExtractionEngine
 
         public SheetExtractionReport Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
-            // The .xlsb record layouts that carry cell positions are not confirmed yet.
-            if (file.Format == WorkbookFormat.Binary && request.KeptRanges.Count > 0)
-            {
-                throw ExtractFailureException.Unsupported("Ranges are not yet supported for .xlsb workbooks; extract whole sheets instead.");
-            }
-
             SheetExtractionReport report = file.Format == WorkbookFormat.Binary
-                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeepVbaProject, cancellationToken)
+                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeptRanges, request.KeepVbaProject, cancellationToken)
                 : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(
                     file,
                     request.SheetNames,
@@ -420,10 +413,14 @@ public static class SheetExtractionEngine
         public void Verify(WorkbookFile file, SheetExtractionReport changes, CancellationToken cancellationToken)
         {
             ExtractVerification verified = file.Format == WorkbookFormat.Binary
-                ? new ExtractVerification(
-                    XlsbExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, request.KeepVbaProject, changes.Changes, cancellationToken),
-                    [],
-                    RemovedCells: 0)
+                ? XlsbExtractVerifier.Verify(
+                    file.InputPath,
+                    file.Path,
+                    request.SheetNames,
+                    request.KeptRanges,
+                    request.KeepVbaProject,
+                    changes.Changes,
+                    cancellationToken)
                 : DescribingMalformedPackage(() => OpenXmlExtractVerifier.Verify(
                     file.InputPath,
                     file.Path,

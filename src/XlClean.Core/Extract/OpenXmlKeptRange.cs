@@ -359,16 +359,12 @@ internal static class OpenXmlKeptRange
         ArgumentNullException.ThrowIfNull(range);
         foreach (PackageRelationship relationship in sheetPart.GetRelationships())
         {
-            if (PositionFreeRelationships.Contains(relationship.RelationshipType))
+            if (IsPositionFreeRelationship(relationship.RelationshipType))
             {
                 continue;
             }
 
-            PackagePart part = relationship.TargetMode == TargetMode.Internal &&
-                sheetPart.Package.PartExists(PackUriHelper.ResolvePartUri(sheetPart.Uri, relationship.TargetUri))
-                    ? sheetPart.Package.GetPart(PackUriHelper.ResolvePartUri(sheetPart.Uri, relationship.TargetUri))
-                    : throw ExtractFailureException.Unsupported(
-                        $"Sheet '{sheetName}' relates to '{relationship.TargetUri}' ({relationship.RelationshipType}), which this tool cannot place within its kept range.");
+            PackagePart part = RelatedPart(sheetPart, relationship, sheetName);
             switch (relationship.RelationshipType)
             {
                 case RelationshipNamespace + "/table":
@@ -380,14 +376,6 @@ internal static class OpenXmlKeptRange
                     RequireInside("pivot table", PivotTableArea(Load(part), sheetName), range, sheetName);
                     break;
 
-                case RelationshipNamespace + "/drawing":
-                    CheckDrawing(Load(part), range, sheetName);
-                    break;
-
-                case RelationshipNamespace + "/vmlDrawing":
-                    CheckLegacyDrawing(part, range, sheetName);
-                    break;
-
                 case RelationshipNamespace + "/comments":
                     foreach (XElement comment in Load(part).Descendants(Main + "comment"))
                     {
@@ -396,24 +384,95 @@ internal static class OpenXmlKeptRange
 
                     break;
 
-                case ThreadedCommentRelationship:
-                    foreach (XElement comment in Load(part).Descendants(XName.Get("threadedComment", ThreadedCommentsNamespace)))
+                default:
+                    if (!CheckDrawingPart(relationship.RelationshipType, part, range, sheetName))
                     {
-                        RequireInside("threaded comment", ParseArea(comment, (string?)comment.Attribute("ref"), sheetName), range, sheetName);
+                        throw UnplacedPart(sheetName, part.Uri, relationship.RelationshipType);
                     }
 
                     break;
-
-                default:
-                    throw ExtractFailureException.Unsupported(
-                        $"Sheet '{sheetName}' relates to '{part.Uri}' ({relationship.RelationshipType}), which this tool cannot place within its kept range.");
             }
+        }
+    }
+
+    /// <summary>Gets a value indicating whether a worksheet relationship's target holds no cell position of its own.</summary>
+    public static bool IsPositionFreeRelationship(string relationshipType) => PositionFreeRelationships.Contains(relationshipType);
+
+    /// <summary>
+    /// Checks a part whose markup is the same in every format: a drawing, a legacy drawing, or
+    /// threaded comments.
+    /// </summary>
+    /// <returns>False when the relationship is of another type, which the caller must place.</returns>
+    /// <exception cref="ExtractFailureException">A position is outside the range or cannot be read.</exception>
+    public static bool CheckDrawingPart(string relationshipType, PackagePart part, CellArea range, string sheetName)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        ArgumentNullException.ThrowIfNull(range);
+        switch (relationshipType)
+        {
+            case RelationshipNamespace + "/drawing":
+                CheckDrawing(Load(part), range, sheetName);
+                return true;
+
+            case RelationshipNamespace + "/vmlDrawing":
+                CheckLegacyDrawing(part, range, sheetName);
+                return true;
+
+            case ThreadedCommentRelationship:
+                foreach (XElement comment in Load(part).Descendants(XName.Get("threadedComment", ThreadedCommentsNamespace)))
+                {
+                    RequireInside("threaded comment", ParseArea(comment, (string?)comment.Attribute("ref"), sheetName), range, sheetName);
+                }
+
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>The internal part a limited sheet's relationship targets.</summary>
+    /// <exception cref="ExtractFailureException">The target is external or missing, so its positions cannot be read.</exception>
+    public static PackagePart RelatedPart(PackagePart sheetPart, PackageRelationship relationship, string sheetName)
+    {
+        ArgumentNullException.ThrowIfNull(sheetPart);
+        ArgumentNullException.ThrowIfNull(relationship);
+        return relationship.TargetMode == TargetMode.Internal &&
+            sheetPart.Package.PartExists(PackUriHelper.ResolvePartUri(sheetPart.Uri, relationship.TargetUri))
+                ? sheetPart.Package.GetPart(PackUriHelper.ResolvePartUri(sheetPart.Uri, relationship.TargetUri))
+                : throw UnplacedPart(sheetName, relationship.TargetUri, relationship.RelationshipType);
+    }
+
+    /// <summary>The failure for a related part this tool cannot place within a kept range.</summary>
+    public static ExtractFailureException UnplacedPart(string sheetName, Uri target, string relationshipType) =>
+        ExtractFailureException.Unsupported(
+            $"Sheet '{sheetName}' relates to '{target}' ({relationshipType}), which this tool cannot place within its kept range.");
+
+    /// <summary>Fails the file unless <paramref name="area"/> is fully inside the range.</summary>
+    /// <exception cref="ExtractFailureException">It is not.</exception>
+    public static void RequireInside(string what, CellArea area, CellArea range, string sheetName)
+    {
+        ArgumentNullException.ThrowIfNull(area);
+        ArgumentNullException.ThrowIfNull(range);
+        if (!range.Contains(area))
+        {
+            throw ExtractFailureException.Unsupported(
+                $"Sheet '{sheetName}' has a {what} at {area} that is not fully inside its kept range {range}.");
         }
     }
 
     /// <summary>Whether a position is fully inside (true), wholly outside (false), or fails as crossing the edge.</summary>
     /// <exception cref="ExtractFailureException">The areas cross the range's edge.</exception>
     public static bool Judge(XElement item, IReadOnlyList<CellArea> areas, CellArea range, string sheetName)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return Judge(Describe(item), areas, range, sheetName);
+    }
+
+    /// <summary>Whether a position is fully inside (true), wholly outside (false), or fails as crossing the edge.</summary>
+    /// <param name="what">What the position belongs to, for the failure message.</param>
+    /// <exception cref="ExtractFailureException">The areas cross the range's edge.</exception>
+    public static bool Judge(string what, IReadOnlyList<CellArea> areas, CellArea range, string sheetName)
     {
         ArgumentNullException.ThrowIfNull(areas);
         ArgumentNullException.ThrowIfNull(range);
@@ -428,7 +487,7 @@ internal static class OpenXmlKeptRange
         }
 
         throw ExtractFailureException.Unsupported(
-            $"Sheet '{sheetName}' has a {Describe(item)} at '{string.Join(' ', areas)}' that crosses the edge of its kept range {range}.");
+            $"Sheet '{sheetName}' has a {what} at '{string.Join(' ', areas)}' that crosses the edge of its kept range {range}.");
     }
 
     /// <summary>
@@ -445,11 +504,35 @@ internal static class OpenXmlKeptRange
     {
         ArgumentNullException.ThrowIfNull(formula);
         ArgumentNullException.ThrowIfNull(range);
-        return CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? results) &&
-            results.FirstRow > 1 && results.FirstColumn > 1 &&
+        List<CellArea> inputs = [];
+        foreach (string input in DataTableInputs)
+        {
+            if ((string?)formula.Attribute(input) is { } text)
+            {
+                if (!CellArea.TryParse(text, out CellArea? cell))
+                {
+                    return false;
+                }
+
+                inputs.Add(cell);
+            }
+        }
+
+        return CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? results) && DataTableInside(results, inputs, range);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a data table with these result cells and input cells lies
+    /// inside the range, by the rule of <see cref="DataTableInside(XElement, CellArea)"/>.
+    /// </summary>
+    public static bool DataTableInside(CellArea results, IEnumerable<CellArea> inputs, CellArea range)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(range);
+        return results.FirstRow > 1 && results.FirstColumn > 1 &&
             range.Contains(new CellArea(results.FirstRow - 1, results.FirstColumn - 1, results.LastRow, results.LastColumn)) &&
-            DataTableInputs.All(input =>
-                (string?)formula.Attribute(input) is not { } text || (CellArea.TryParse(text, out CellArea? cell) && range.Contains(cell)));
+            inputs.All(range.Contains);
     }
 
     /// <summary>Gets a value indicating whether every area lies wholly outside the range.</summary>
@@ -490,24 +573,22 @@ internal static class OpenXmlKeptRange
         }
     }
 
-    private static void RequireInside(string what, CellArea area, CellArea range, string sheetName)
-    {
-        if (!range.Contains(area))
-        {
-            throw ExtractFailureException.Unsupported(
-                $"Sheet '{sheetName}' has a {what} at {area} that is not fully inside its kept range {range}.");
-        }
-    }
-
     // A pivot table's page fields sit above its body, one blank row apart, two cells wide each with
     // a gap column between groups. The area is widened to cover them, which only fails more.
     private static CellArea PivotTableArea(XElement pivotTable, string sheetName)
     {
         XElement location = pivotTable.Element(Main + "location") ??
             throw ExtractFailureException.Unsupported($"Sheet '{sheetName}' has a pivot table without a location.");
-        CellArea body = ParseArea(location, (string?)location.Attribute("ref"), sheetName);
-        int pageRows = (int?)location.Attribute("rowPageCount") ?? 0;
-        int pageColumns = (int?)location.Attribute("colPageCount") ?? 0;
+        return PivotTableArea(
+            ParseArea(location, (string?)location.Attribute("ref"), sheetName),
+            (int?)location.Attribute("rowPageCount") ?? 0,
+            (int?)location.Attribute("colPageCount") ?? 0);
+    }
+
+    /// <summary>The cells a pivot table with this body and these page-field counts covers, page fields included.</summary>
+    public static CellArea PivotTableArea(CellArea body, int pageRows, int pageColumns)
+    {
+        ArgumentNullException.ThrowIfNull(body);
         if (pageRows <= 0 && pageColumns <= 0)
         {
             return body;
