@@ -1,5 +1,8 @@
 namespace XlClean.Core;
 
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+
 /// <summary>
 /// Describes one immutable batch of workbook conversions.
 /// </summary>
@@ -80,6 +83,24 @@ public sealed class FormulaRemovalRequest
 
     /// <summary>Gets the part of the request that applies to each workbook.</summary>
     internal FormulaRemovalOptions Options { get; }
+
+    /// <summary>Reads a start row written as plain digits, as the command line and a profile take it.</summary>
+    /// <param name="text">The row as written.</param>
+    /// <param name="startRow">The row; 0 when the text is not one.</param>
+    /// <param name="error">What is wrong with the text; null when it is a row.</param>
+    public static bool TryParseStartRow(string text, out int startRow, [NotNullWhen(false)] out string? error)
+    {
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out startRow) &&
+            startRow is >= 1 and <= MaximumRowNumber)
+        {
+            error = null;
+            return true;
+        }
+
+        startRow = 0;
+        error = $"Start row must be an integer from 1 to {MaximumRowNumber}.";
+        return false;
+    }
 }
 
 /// <summary>What formula removal does to one workbook, whatever batch or chain it runs in.</summary>

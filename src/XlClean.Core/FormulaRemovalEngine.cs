@@ -80,7 +80,7 @@ public static class FormulaRemovalEngine
                 statistics.ProcessedSheetCount,
                 statistics.ExcludedSheetCount,
                 statistics.RemovedTableFormulaDefinitionCount,
-                Array.AsReadOnly(statistics.Warnings.ToArray()))
+                [.. statistics.Warnings, .. outcome.OutputWarnings])
             : new FormulaRemovalFileResult(
                 outcome.InputPath,
                 outcome.OutputPath,

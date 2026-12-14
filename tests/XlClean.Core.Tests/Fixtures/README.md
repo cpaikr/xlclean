@@ -81,6 +81,14 @@ records Excel writes, not records the tests construct.
   that reads `Other`), `Table`, `Filter` (an auto filter with a sort), `Note`,
   `Chart` (a two-cell anchor over `C3:E5`), `Spark`, `Watch` (a cell watch),
   `Scenario`, and `Pivot` (at `C3:D6`, its cache reading `Other!J1:K3`).
+- `Profiles.xlsx` and `Profiles.xlsb` (2026-12-14), for `run` and `profiles`:
+  saved from one Excel-built workbook with sheets `Summary`, `Data`,
+  `TF Check`, and a very hidden `_xlclean`. The rules are rows 3 to 12, with
+  row 7 blank: profiles `Client`, `internal`, `plain`, `macros`, and `스타일`.
+  `B1` and `D8` are numbers, `A10` is rich text, column E holds notes, and `F3`
+  a formula, which the reader must ignore. `Summary!B1` sums `Data!A1:A5` (the
+  `Client` profile keeps `A1:B3`), `B3` reads `_xlclean`, and `B2` and `B4` do
+  neither. Three custom styles are unused and one is used.
 
 The kept-range code for `.xlsb` (`XlsbKeptRange`) reads these record layouts
 as the two range fixtures show Excel 16 writing them: BrtRowHdr column spans

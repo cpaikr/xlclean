@@ -1,6 +1,7 @@
 namespace XlClean.Core;
 
 using System.Buffers.Binary;
+using XlClean.Core.Extract;
 
 /// <summary>
 /// The .xlsb rules every operation uses to replace a formula cell by its saved value and to ask
@@ -12,6 +13,8 @@ using System.Buffers.Binary;
 /// </remarks>
 internal static class XlsbFormulaCells
 {
+    public const int CellBlank = 1;
+    public const int CellRk = 2;
     public const int CellError = 3;
     public const int CellBoolean = 4;
     public const int CellReal = 5;
@@ -24,6 +27,30 @@ internal static class XlsbFormulaCells
 
     /// <summary>The Cell structure every cell record starts with: column (4), style and flags (4).</summary>
     public const int CellLength = 8;
+
+    /// <summary>Whether a record holds one cell: BrtCellBlank to BrtFmlaError, or BrtCellRString.</summary>
+    public static bool IsCell(int recordType) =>
+        recordType is (>= CellBlank and <= FormulaError) or XlsbExtractRecords.CellRichString;
+
+    /// <summary>
+    /// The number of a BrtCellRk: an [MS-XLSB] RkNumber, which is a 30-bit integer or the high 30
+    /// bits of a double, either one divided by 100 when its lowest bit is set.
+    /// </summary>
+    public static double ReadRkNumber(Biff12Record cell)
+    {
+        uint rk = cell.ReadUInt32(CellLength);
+        double number = (rk & 0x2) != 0
+            ? (int)rk >> 2
+            : BitConverter.UInt64BitsToDouble((ulong)(rk & 0xFFFF_FFFC) << 32);
+        return (rk & 0x1) != 0 ? number / 100 : number;
+    }
+
+    /// <summary>The number of a BrtCellReal.</summary>
+    public static double ReadRealNumber(Biff12Record cell)
+    {
+        cell.RequireLength(CellLength + sizeof(double));
+        return BinaryPrimitives.ReadDoubleLittleEndian(cell.Data.AsSpan(CellLength));
+    }
 
     public static bool IsFormula(int recordType) => recordType is >= FormulaString and <= FormulaError;
 

@@ -143,9 +143,39 @@ public sealed record SheetExtractionChanges(
 }
 
 /// <summary>A limited sheet and its kept range.</summary>
-/// <param name="Sheet">The sheet name with its workbook spelling.</param>
+/// <param name="Sheet">The sheet name: the workbook's spelling in a result, as written in a request.</param>
 /// <param name="Range">The cells the sheet keeps.</param>
-public sealed record SheetRange(string Sheet, CellArea Range);
+public sealed record SheetRange(string Sheet, CellArea Range)
+{
+    /// <summary>
+    /// Reads <c>Sheet!A1:F200</c>, as the command line and a profile take it. The text splits at
+    /// its last '!', because a sheet name may contain one and an area cannot.
+    /// </summary>
+    /// <param name="text">The sheet and area as written.</param>
+    /// <param name="range">The sheet and its range; null when the text is not one.</param>
+    /// <param name="error">What is wrong with the text; null when it is a range.</param>
+    public static bool TryParse(string text, [NotNullWhen(true)] out SheetRange? range, [NotNullWhen(false)] out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        range = null;
+        int separator = text.LastIndexOf('!');
+        if (separator <= 0 || string.IsNullOrWhiteSpace(text[..separator]))
+        {
+            error = $"Range '{text}' must be written as <sheet>!<area>, such as Data!A1:F200.";
+            return false;
+        }
+
+        if (!CellArea.TryParse(text[(separator + 1)..], out CellArea? area))
+        {
+            error = $"Range '{text}' does not end in an area such as A1, A1:F200, A:C, or 1:10.";
+            return false;
+        }
+
+        range = new SheetRange(text[..separator], area);
+        error = null;
+        return true;
+    }
+}
 
 /// <summary>What sheet extraction does to one workbook, whatever batch or chain it runs in.</summary>
 /// <param name="SheetNames">Every worksheet to keep, including the limited ones.</param>
@@ -341,7 +371,7 @@ public static class SheetExtractionEngine
         $"{count} hyperlinks {HyperlinkOutsideRangeWarningPhrase}, which were deleted, so they lead to empty cells.";
 
     internal static string VbaProjectRemovedWarning() =>
-        $"The {VbaProjectRemovedWarningPhrase}; pass --keep-vba to keep it.";
+        $"The {VbaProjectRemovedWarningPhrase}; use the keep-vba option to keep it.";
 
     internal static string VbaProjectKeptWarning() =>
         $"The {VbaProjectKeptWarningPhrase} and its code was not checked; macros that refer to removed sheets will fail.";
@@ -371,7 +401,7 @@ public static class SheetExtractionEngine
             outcome.FailureKind,
             outcome.ErrorMessage,
             outcome.Changes?.Changes,
-            outcome.Changes?.Warnings ?? Array.Empty<string>())));
+            [.. outcome.Changes?.Warnings ?? [], .. outcome.OutputWarnings])));
 
     /// <summary>What a verifier found, for the engine to compare with what the transform reported.</summary>
     /// <param name="RemovedVbaProject">Whether the source had a VBA project that the output no longer has.</param>

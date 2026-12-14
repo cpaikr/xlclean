@@ -7,6 +7,7 @@ using System.IO.Packaging;
 using System.Security;
 using System.Xml;
 using DocumentFormat.OpenXml.Packaging;
+using XlClean.Core.Profiles;
 
 /// <summary>The container format of a supported workbook.</summary>
 internal enum WorkbookFormat
@@ -81,7 +82,11 @@ internal sealed record WorkbookFileOutcome<TChanges>(
     WorkbookFailureKind FailureKind,
     string? ErrorMessage,
     TChanges? Changes)
-    where TChanges : class;
+    where TChanges : class
+{
+    /// <summary>Gets the warnings that hold for a published workbook whatever produced it.</summary>
+    public IReadOnlyList<string> OutputWarnings { get; init; } = [];
+}
 
 /// <summary>
 /// The staged copy of one input, on which operations run one after another before the pipeline
@@ -435,10 +440,8 @@ internal static class WorkbookBatchPipeline
                 () => CreateTemporaryPath(outputPath),
                 cancellationToken);
             TChanges changes = process(workbook);
-            if (workbook.SheetNames is null)
-            {
+            IReadOnlyList<string> sheetNames = workbook.SheetNames ??
                 throw new UnreachableException("No operation ran, so the staged copy was never verified.");
-            }
 
             string publishedPath = PublishWithUniqueName(
                 temporaryPath,
@@ -453,7 +456,10 @@ internal static class WorkbookBatchPipeline
                 publishedPath,
                 WorkbookFailureKind.None,
                 null,
-                changes);
+                changes)
+            {
+                OutputWarnings = RuleSheet.IsIn(sheetNames) ? [RuleSheet.KeptWarning] : [],
+            };
         }
         finally
         {

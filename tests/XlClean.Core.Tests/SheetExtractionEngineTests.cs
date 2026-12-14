@@ -868,7 +868,7 @@ public sealed class SheetExtractionEngineTests
                 CachedFormulaValue.ManualCalculationWarning,
                 "2 formulas were replaced by their saved values because they call INDIRECT, whose target cannot be checked.",
                 "1 hyperlinks point to removed sheets and no longer lead anywhere.",
-                "The VBA project was removed; pass --keep-vba to keep it."),
+                "The VBA project was removed; use the keep-vba option to keep it."),
             string.Join('\n', result.Warnings));
         Assert.IsFalse(PartExists(result.OutputPath!, VbaProjectUri));
         StringAssert.Contains(ReadPart(result.OutputPath!, WorksheetUri(0)), "location=\"'Gone'!A1\"");
@@ -1133,7 +1133,7 @@ public sealed class SheetExtractionEngineTests
         Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
         Assert.AreEqual(Path.Combine(outputDirectory, "Macro_시트추출.xlsm"), result.OutputPath);
         Assert.IsTrue(result.Changes!.RemovedVbaProject);
-        Assert.AreEqual("The VBA project was removed; pass --keep-vba to keep it.", string.Join('\n', result.Warnings));
+        Assert.AreEqual("The VBA project was removed; use the keep-vba option to keep it.", string.Join('\n', result.Warnings));
         string output = result.OutputPath!;
         Assert.AreEqual(workbookContentType, ContentType(output, WorkbookUri));
         foreach (string uri in ProjectParts)
@@ -1237,7 +1237,7 @@ public sealed class SheetExtractionEngineTests
         Assert.AreEqual(
             string.Join(
                 '\n',
-                "The VBA project was removed; pass --keep-vba to keep it.",
+                "The VBA project was removed; use the keep-vba option to keep it.",
                 "6 shapes or controls on the kept sheets no longer run their macros, which were in the removed VBA project.",
                 "The workbook's custom ribbon was kept, but its buttons that call macros no longer work without the removed VBA project."),
             string.Join('\n', removed.Warnings));

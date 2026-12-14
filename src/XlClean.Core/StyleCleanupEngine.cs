@@ -196,7 +196,7 @@ public static class StyleCleanupEngine
             outcome.FailureKind,
             outcome.ErrorMessage,
             outcome.Changes?.Changes,
-            outcome.Changes?.Warnings ?? Array.Empty<string>())));
+            [.. outcome.Changes?.Warnings ?? [], .. outcome.OutputWarnings])));
 
     private static System.Collections.ObjectModel.ReadOnlyCollection<string> Warnings(string workbookPath, StyleSheetModel model, StylePlan plan)
     {
