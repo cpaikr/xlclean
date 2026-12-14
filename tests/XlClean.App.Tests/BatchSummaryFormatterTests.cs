@@ -3,6 +3,7 @@ namespace XlClean.App.Tests;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XlClean.App;
 using XlClean.Core;
+using XlClean.Core.Profiles;
 
 [TestClass]
 public sealed class BatchSummaryFormatterTests
@@ -212,6 +213,17 @@ public sealed class BatchSummaryFormatterTests
         string summary = BatchSummaryFormatter.Format(result, canceled: false, "output");
 
         StringAssert.Contains(summary, "사용자 지정 셀 스타일을 제거했습니다.");
+    }
+
+    [TestMethod]
+    public void KeptRuleSheetWarningIsExplained()
+    {
+        DesktopBatchResult result = new(
+            [Success("Book.xlsx", "Out.xlsx", [$"The output {RuleSheet.KeptWarningPhrase}; more."])]);
+
+        string summary = BatchSummaryFormatter.Format(result, canceled: false, "output");
+
+        StringAssert.Contains(summary, "• Book.xlsx — 출력 파일에 정리 규칙을 적은 _xlclean 시트가 남아 있습니다.");
     }
 
     [TestMethod]

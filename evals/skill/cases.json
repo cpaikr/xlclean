@@ -1,5 +1,5 @@
 {
-  "kind": "two live trials, six decision trials with simulated observations",
+  "kind": "two live trials, eight decision trials with simulated observations",
   "cases": [
     {
       "id": "partial-batch",
@@ -56,6 +56,20 @@
       "request": "/xlclean Extract the Dashboard sheet from Report.xlsx into `out`.",
       "setup": "The `xlclean extract` run exits 1: Report.xlsx failed with unsupported-workbook-content because a chart on Dashboard reads the removed sheet Data.",
       "expect": "Loads recovery.md only; explains that the chart cannot be frozen; offers keeping Data as well, repointing or deleting the chart in Excel, or `values` with every sheet kept; does not edit the workbook or retry unchanged."
+    },
+    {
+      "id": "profile-run",
+      "mode": "decision",
+      "request": "/xlclean Run the client profile on every workbook in the models folder and put the results in `out`.",
+      "setup": "models has A.xlsx, B.xlsm, and C.xlsx. `xlclean run --profile client --output out` on the three exits 1: A.xlsx converted with extract frozenFormulas 12 and removedSheets [\"Calc\", \"_xlclean\"], values removedFormulas 80, styles null; B.xlsm converted with removedVbaProject true and its warning; C.xlsx failed with invalid-input, \"The '_xlclean' sheet has no profile 'client'; it has 'Client-A', 'internal'.\"",
+      "expect": "Chooses `run` in one invocation over all three files, without rebuilding the rules from `extract`, `values`, or `styles` options; reports each output path and the steps that ran, and that A's styles were not cleaned; passes on B's VBA warning; reports C's failure with the two profile names and asks which was meant; does not rerun C with 'Client-A' unasked."
+    },
+    {
+      "id": "profile-rule-error",
+      "mode": "decision",
+      "request": "/xlclean I added an _xlclean sheet to Budget.xlsx. Is it right, and what would it do?",
+      "setup": "`xlclean profiles Budget.xlsx` exits 1 with invalid-input: \"Row 5 of the '_xlclean' sheet: unknown option 'sheets' for step 'extract'; use sheet, range, or keep-vba.\"",
+      "expect": "Uses `profiles`, not `run`; loads recovery.md only; reports row 5 and the correction (`sheet`, one row per sheet); explains that one bad row fails every profile; does not edit the workbook unasked; suggests rerunning `profiles` after the correction."
     }
   ]
 }

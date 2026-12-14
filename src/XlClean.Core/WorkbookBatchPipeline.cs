@@ -1,10 +1,13 @@
 namespace XlClean.Core;
 
+using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Packaging;
 using System.Security;
 using System.Xml;
 using DocumentFormat.OpenXml.Packaging;
+using XlClean.Core.Profiles;
 
 /// <summary>The container format of a supported workbook.</summary>
 internal enum WorkbookFormat
@@ -20,7 +23,10 @@ internal enum WorkbookFormat
 /// The staged copy an operation transforms, and the context it reports progress against.
 /// </summary>
 /// <param name="Path">The temporary copy. Operations change only this file.</param>
-/// <param name="InputPath">The resolved source workbook, for read-only comparison.</param>
+/// <param name="SourcePath">
+/// The workbook as the operation received it, for read-only comparison: the resolved input, or for
+/// a later operation of a chain a copy of what the operation before it verified.
+/// </param>
 /// <param name="RequestedInputPath">The input path exactly as requested, for messages and progress.</param>
 /// <param name="Format">The container format, derived from the input extension.</param>
 /// <param name="FileIndex">Zero-based position of the file in the batch.</param>
@@ -28,7 +34,7 @@ internal enum WorkbookFormat
 /// <param name="Progress">Optional progress sink.</param>
 internal sealed record WorkbookFile(
     string Path,
-    string InputPath,
+    string SourcePath,
     string RequestedInputPath,
     WorkbookFormat Format,
     int FileIndex,
@@ -45,7 +51,7 @@ internal sealed record WorkbookFile(
 }
 
 /// <summary>
-/// One workbook transformation run through <see cref="WorkbookBatchPipeline"/>.
+/// One workbook transformation, run alone or in a chain through <see cref="WorkbookBatchPipeline"/>.
 /// </summary>
 /// <typeparam name="TChanges">What the operation reports for a published workbook.</typeparam>
 /// <remarks>
@@ -57,9 +63,6 @@ internal sealed record WorkbookFile(
 internal interface IWorkbookOperation<TChanges>
     where TChanges : class
 {
-    /// <summary>Gets the text appended to the input file name, such as <c>_수식제거</c>.</summary>
-    string OutputNameSuffix { get; }
-
     /// <summary>Transforms the staged copy in place.</summary>
     TChanges Transform(WorkbookFile file, CancellationToken cancellationToken);
 
@@ -71,14 +74,91 @@ internal interface IWorkbookOperation<TChanges>
 }
 
 /// <summary>The outcome for one requested workbook.</summary>
-/// <param name="Changes">The operation's report; null exactly when the file failed.</param>
+/// <param name="OutputPath">The published workbook; null when the file failed or the batch writes none.</param>
+/// <param name="Changes">What the batch reports for the workbook; null exactly when the file failed.</param>
 internal sealed record WorkbookFileOutcome<TChanges>(
     string InputPath,
     string? OutputPath,
     WorkbookFailureKind FailureKind,
     string? ErrorMessage,
     TChanges? Changes)
-    where TChanges : class;
+    where TChanges : class
+{
+    /// <summary>Gets the warnings that hold for a published workbook whatever produced it.</summary>
+    public IReadOnlyList<string> OutputWarnings { get; init; } = [];
+}
+
+/// <summary>
+/// The staged copy of one input, on which operations run one after another before the pipeline
+/// publishes the result once.
+/// </summary>
+/// <param name="file">The staged copy, with the resolved input as its source.</param>
+/// <param name="snapshotPath">Names a new staging file beside the copy.</param>
+internal sealed class StagedWorkbook(WorkbookFile file, Func<string> snapshotPath, CancellationToken cancellationToken)
+{
+    /// <summary>Gets the staged copy. Only an operation changes it.</summary>
+    public string Path => file.Path;
+
+    /// <summary>Gets the container format.</summary>
+    public WorkbookFormat Format => file.Format;
+
+    /// <summary>Gets the sheets of the staged copy after the last operation; null before the first.</summary>
+    public IReadOnlyList<string>? SheetNames { get; private set; }
+
+    /// <summary>
+    /// Transforms the staged copy and verifies it against what it was before this operation. A
+    /// failure throws, so a chain stops at the operation that failed and nothing is published.
+    /// </summary>
+    public TChanges Apply<TChanges>(IWorkbookOperation<TChanges> operation)
+        where TChanges : class
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string? snapshot = null;
+        try
+        {
+            WorkbookFile step = file;
+            if (SheetNames is not null)
+            {
+                // The input shows what the first operation received. A later one receives the
+                // result of the one before it, which the transform overwrites.
+                snapshot = snapshotPath();
+                WorkbookBatchPipeline.CopyWithCancellation(file.Path, snapshot, cancellationToken);
+                step = file with { SourcePath = snapshot };
+            }
+
+            TChanges changes = RunPackageStep(() => operation.Transform(step, cancellationToken));
+            cancellationToken.ThrowIfCancellationRequested();
+            SheetNames = file.Format == WorkbookFormat.Binary
+                ? XlsbPackage.VerifyCanReopen(file.Path, cancellationToken)
+                : OpenXmlWorkbook.VerifyCanReopen(file.Path);
+            RunPackageStep(() =>
+            {
+                operation.Verify(step, changes, cancellationToken);
+                return changes;
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            return changes;
+        }
+        finally
+        {
+            WorkbookBatchPipeline.TryDeleteStagingFile(snapshot);
+        }
+    }
+
+    private T RunPackageStep<T>(Func<T> step)
+    {
+        try
+        {
+            return step();
+        }
+        catch (ArgumentException exception) when (file.Format == WorkbookFormat.Binary)
+        {
+            throw XlsbPackage.MalformedPackage(exception);
+        }
+    }
+}
 
 /// <summary>Cancellation that keeps the outcomes of files published before it.</summary>
 [SuppressMessage(
@@ -96,14 +176,16 @@ internal sealed class WorkbookBatchCanceledException<TChanges>(
 }
 
 /// <summary>
-/// Runs one operation over a batch of workbooks with the safety contract every operation shares.
+/// Runs one operation, or a chain of them, over a batch of workbooks with the safety contract
+/// every operation shares.
 /// </summary>
 /// <remarks>
 /// An input workbook is never modified and an existing file is never overwritten. Each file is
 /// copied to a uniquely named sibling of its output, transformed and verified there, and published
-/// with a same-volume move only after the package reopens and the operation's own check passes.
-/// Any failure removes the staged copy, so a failed file leaves no partial output, and the batch
-/// continues with the next file.
+/// with a same-volume move only after the package reopens and each operation's own check passes.
+/// The operations of a chain share that one copy, and each is checked against the workbook the one
+/// before it left. Any failure removes the staged files, so a failed file leaves no partial or
+/// intermediate output, and the batch continues with the next file.
 /// </remarks>
 internal static class WorkbookBatchPipeline
 {
@@ -115,7 +197,30 @@ internal static class WorkbookBatchPipeline
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
 
+    /// <summary>Runs one operation on every input; see the overload that takes a chain.</summary>
+    public static IReadOnlyList<WorkbookFileOutcome<TChanges>> Run<TChanges>(
+        IReadOnlyList<string> inputPaths,
+        string outputDirectory,
+        string outputNameSuffix,
+        IWorkbookOperation<TChanges> operation,
+        IProgress<WorkbookProgress>? progress,
+        CancellationToken cancellationToken)
+        where TChanges : class
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        return Run(inputPaths, outputDirectory, outputNameSuffix, workbook => workbook.Apply(operation), progress, cancellationToken);
+    }
+
     /// <summary>Processes every input in order on the calling thread.</summary>
+    /// <param name="inputPaths">Workbook paths, as requested.</param>
+    /// <param name="outputDirectory">Directory in which outputs are created.</param>
+    /// <param name="outputNameSuffix">Text appended to each input's file name, such as <c>_수식제거</c>.</param>
+    /// <param name="process">
+    /// Applies at least one operation to the staged copy and reports what they changed. It may
+    /// read the copy to decide which.
+    /// </param>
+    /// <param name="progress">Optional progress sink.</param>
+    /// <param name="cancellationToken">Stops before publication and removes the staged files.</param>
     /// <returns>One outcome per requested input, in request order.</returns>
     /// <exception cref="IOException">The output directory cannot be created.</exception>
     /// <exception cref="UnauthorizedAccessException">The output directory cannot be accessed.</exception>
@@ -126,65 +231,58 @@ internal static class WorkbookBatchPipeline
     public static IReadOnlyList<WorkbookFileOutcome<TChanges>> Run<TChanges>(
         IReadOnlyList<string> inputPaths,
         string outputDirectory,
-        IWorkbookOperation<TChanges> operation,
+        string outputNameSuffix,
+        Func<StagedWorkbook, TChanges> process,
         IProgress<WorkbookProgress>? progress,
         CancellationToken cancellationToken)
         where TChanges : class
     {
         ArgumentNullException.ThrowIfNull(inputPaths);
-        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(process);
         cancellationToken.ThrowIfCancellationRequested();
 
         Directory.CreateDirectory(outputDirectory);
-
-        HashSet<string> seenInputs = new(PathComparer);
         OutputPathAllocator outputPaths = new(
             outputDirectory,
-            operation.OutputNameSuffix,
+            outputNameSuffix,
             GetNormalizedInputPaths(inputPaths));
-        List<WorkbookFileOutcome<TChanges>> outcomes = new(inputPaths.Count);
+        return RunBatch(
+            inputPaths,
+            (input, index) => Publish(input, index, inputPaths.Count, process, outputPaths, progress, cancellationToken),
+            progress,
+            cancellationToken);
+    }
 
-        try
-        {
-            for (int index = 0; index < inputPaths.Count; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
+    /// <summary>
+    /// Reads every input in order on the calling thread and writes nothing, with the same checks
+    /// on each path and the same isolation of a failed file as a run that publishes.
+    /// </summary>
+    /// <returns>One outcome per requested input, in request order, without an output path.</returns>
+    /// <exception cref="WorkbookBatchCanceledException{TChanges}">
+    /// Cancellation was observed after the batch started.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Cancellation was requested before the batch started.</exception>
+    public static IReadOnlyList<WorkbookFileOutcome<TReport>> Inspect<TReport>(
+        IReadOnlyList<string> inputPaths,
+        Func<string, WorkbookFormat, TReport> read,
+        IProgress<WorkbookProgress>? progress,
+        CancellationToken cancellationToken)
+        where TReport : class
+    {
+        ArgumentNullException.ThrowIfNull(inputPaths);
+        ArgumentNullException.ThrowIfNull(read);
+        cancellationToken.ThrowIfCancellationRequested();
 
-                string inputPath = inputPaths[index];
-                progress?.Report(new WorkbookProgress(
-                    index,
-                    inputPaths.Count,
-                    inputPath,
-                    null,
-                    WorkbookStage.StartingFile));
-
-                outcomes.Add(ProcessFile(
-                    inputPath,
-                    index,
-                    inputPaths.Count,
-                    operation,
-                    outputPaths,
-                    seenInputs,
-                    progress,
-                    cancellationToken));
-
-                progress?.Report(new WorkbookProgress(
-                    index + 1,
-                    inputPaths.Count,
-                    inputPath,
-                    null,
-                    WorkbookStage.CompletedFile));
-            }
-        }
-        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-        {
-            throw new WorkbookBatchCanceledException<TChanges>(
-                outcomes.AsReadOnly(),
-                exception,
-                cancellationToken);
-        }
-
-        return outcomes.AsReadOnly();
+        return RunBatch(
+            inputPaths,
+            (input, _) => new WorkbookFileOutcome<TReport>(
+                input.RequestedPath,
+                null,
+                WorkbookFailureKind.None,
+                null,
+                read(input.Path, input.Format)),
+            progress,
+            cancellationToken);
     }
 
     /// <summary>Deletes a staging file the pipeline or an operation created, ignoring locks.</summary>
@@ -210,23 +308,62 @@ internal static class WorkbookBatchPipeline
         }
     }
 
+    private static ReadOnlyCollection<WorkbookFileOutcome<T>> RunBatch<T>(
+        IReadOnlyList<string> inputPaths,
+        Func<WorkbookInput, int, WorkbookFileOutcome<T>> attempt,
+        IProgress<WorkbookProgress>? progress,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        HashSet<string> seenInputs = new(PathComparer);
+        List<WorkbookFileOutcome<T>> outcomes = new(inputPaths.Count);
+
+        try
+        {
+            for (int index = 0; index < inputPaths.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                string inputPath = inputPaths[index];
+                progress?.Report(new WorkbookProgress(
+                    index,
+                    inputPaths.Count,
+                    inputPath,
+                    null,
+                    WorkbookStage.StartingFile));
+
+                int position = index;
+                outcomes.Add(IsolateFailure(inputPath, seenInputs, input => attempt(input, position)));
+
+                progress?.Report(new WorkbookProgress(
+                    index + 1,
+                    inputPaths.Count,
+                    inputPath,
+                    null,
+                    WorkbookStage.CompletedFile));
+            }
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new WorkbookBatchCanceledException<T>(
+                outcomes.AsReadOnly(),
+                exception,
+                cancellationToken);
+        }
+
+        return outcomes.AsReadOnly();
+    }
+
     [SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "A batch must isolate unexpected failures to the affected workbook and continue safely.")]
-    private static WorkbookFileOutcome<TChanges> ProcessFile<TChanges>(
+    private static WorkbookFileOutcome<T> IsolateFailure<T>(
         string requestedInputPath,
-        int index,
-        int totalFiles,
-        IWorkbookOperation<TChanges> operation,
-        OutputPathAllocator outputPaths,
         HashSet<string> seenInputs,
-        IProgress<WorkbookProgress>? progress,
-        CancellationToken cancellationToken)
-        where TChanges : class
+        Func<WorkbookInput, WorkbookFileOutcome<T>> attempt)
+        where T : class
     {
-        string? temporaryPath = null;
-
         try
         {
             string inputPath = Path.GetFullPath(requestedInputPath);
@@ -238,49 +375,13 @@ internal static class WorkbookBatchPipeline
 
             if (!seenInputs.Add(inputPath))
             {
-                return Failure<TChanges>(
+                return Failure<T>(
                     requestedInputPath,
                     WorkbookFailureKind.InvalidInput,
                     "The same input workbook was requested more than once.");
             }
 
-            string outputPath = outputPaths.Allocate(inputPath);
-            temporaryPath = CreateTemporaryPath(outputPath);
-            CopyWithCancellation(inputPath, temporaryPath, cancellationToken);
-
-            WorkbookFile file = new(
-                temporaryPath,
-                inputPath,
-                requestedInputPath,
-                format,
-                index,
-                totalFiles,
-                progress);
-            TChanges changes = RunPackageStep(format, () => operation.Transform(file, cancellationToken));
-
-            cancellationToken.ThrowIfCancellationRequested();
-            VerifyCanReopen(temporaryPath, format, cancellationToken);
-            RunPackageStep(format, () =>
-            {
-                operation.Verify(file, changes, cancellationToken);
-                return changes;
-            });
-            cancellationToken.ThrowIfCancellationRequested();
-
-            outputPath = PublishWithUniqueName(
-                temporaryPath,
-                outputPath,
-                inputPath,
-                outputPaths,
-                cancellationToken);
-            temporaryPath = null;
-
-            return new WorkbookFileOutcome<TChanges>(
-                requestedInputPath,
-                outputPath,
-                WorkbookFailureKind.None,
-                null,
-                changes);
+            return attempt(new WorkbookInput(inputPath, requestedInputPath, format));
         }
         catch (OperationCanceledException)
         {
@@ -288,43 +389,81 @@ internal static class WorkbookBatchPipeline
         }
         catch (WorkbookFailureException exception)
         {
-            return Failure<TChanges>(requestedInputPath, exception.Kind, exception.Message);
+            return Failure<T>(requestedInputPath, exception.Kind, exception.Message);
         }
         catch (Exception exception) when (
             exception is ArgumentException or FileNotFoundException or NotSupportedException or
                 PathTooLongException or SecurityException)
         {
-            return Failure<TChanges>(requestedInputPath, WorkbookFailureKind.InvalidInput, exception.Message);
+            return Failure<T>(requestedInputPath, WorkbookFailureKind.InvalidInput, exception.Message);
         }
         catch (Exception exception) when (
             exception is FileFormatException or InvalidDataException or OpenXmlPackageException or
                 XmlException or FormatException or InvalidOperationException or OverflowException)
         {
-            return Failure<TChanges>(requestedInputPath, WorkbookFailureKind.InvalidWorkbook, exception.Message);
+            return Failure<T>(requestedInputPath, WorkbookFailureKind.InvalidWorkbook, exception.Message);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return Failure<TChanges>(requestedInputPath, WorkbookFailureKind.FileAccess, exception.Message);
+            return Failure<T>(requestedInputPath, WorkbookFailureKind.FileAccess, exception.Message);
         }
         catch (Exception exception)
         {
-            return Failure<TChanges>(requestedInputPath, WorkbookFailureKind.Unexpected, exception.Message);
+            return Failure<T>(requestedInputPath, WorkbookFailureKind.Unexpected, exception.Message);
+        }
+    }
+
+    private static WorkbookFileOutcome<TChanges> Publish<TChanges>(
+        WorkbookInput input,
+        int index,
+        int totalFiles,
+        Func<StagedWorkbook, TChanges> process,
+        OutputPathAllocator outputPaths,
+        IProgress<WorkbookProgress>? progress,
+        CancellationToken cancellationToken)
+        where TChanges : class
+    {
+        string outputPath = outputPaths.Allocate(input.Path);
+        string? temporaryPath = CreateTemporaryPath(outputPath);
+        try
+        {
+            CopyWithCancellation(input.Path, temporaryPath, cancellationToken);
+            StagedWorkbook workbook = new(
+                new WorkbookFile(
+                    temporaryPath,
+                    input.Path,
+                    input.RequestedPath,
+                    input.Format,
+                    index,
+                    totalFiles,
+                    progress),
+                () => CreateTemporaryPath(outputPath),
+                cancellationToken);
+            TChanges changes = process(workbook);
+            IReadOnlyList<string> sheetNames = workbook.SheetNames ??
+                throw new UnreachableException("No operation ran, so the staged copy was never verified.");
+
+            string publishedPath = PublishWithUniqueName(
+                temporaryPath,
+                outputPath,
+                input.Path,
+                outputPaths,
+                cancellationToken);
+            temporaryPath = null;
+
+            return new WorkbookFileOutcome<TChanges>(
+                input.RequestedPath,
+                publishedPath,
+                WorkbookFailureKind.None,
+                null,
+                changes)
+            {
+                OutputWarnings = RuleSheet.IsIn(sheetNames) ? [RuleSheet.KeptWarning] : [],
+            };
         }
         finally
         {
             TryDeleteStagingFile(temporaryPath);
-        }
-    }
-
-    private static T RunPackageStep<T>(WorkbookFormat format, Func<T> step)
-    {
-        try
-        {
-            return step();
-        }
-        catch (ArgumentException exception) when (format == WorkbookFormat.Binary)
-        {
-            throw XlsbPackage.MalformedPackage(exception);
         }
     }
 
@@ -347,18 +486,6 @@ internal static class WorkbookBatchPipeline
             nameof(inputPath));
     }
 
-    private static void VerifyCanReopen(string workbookPath, WorkbookFormat format, CancellationToken cancellationToken)
-    {
-        if (format == WorkbookFormat.Binary)
-        {
-            XlsbPackage.VerifyCanReopen(workbookPath, cancellationToken);
-        }
-        else
-        {
-            OpenXmlWorkbook.VerifyCanReopen(workbookPath);
-        }
-    }
-
     private static HashSet<string> GetNormalizedInputPaths(IReadOnlyList<string> requestedPaths)
     {
         HashSet<string> paths = new(PathComparer);
@@ -378,7 +505,8 @@ internal static class WorkbookBatchPipeline
         return paths;
     }
 
-    private static void CopyWithCancellation(
+    /// <summary>Copies a file to a new one that must not exist yet.</summary>
+    public static void CopyWithCancellation(
         string inputPath,
         string outputPath,
         CancellationToken cancellationToken)
@@ -450,6 +578,11 @@ internal static class WorkbookBatchPipeline
         string message)
         where TChanges : class =>
         new(inputPath, null, failureKind, message, null);
+
+    /// <summary>An input that exists, has a supported extension, and appears first in the batch.</summary>
+    /// <param name="Path">The resolved path.</param>
+    /// <param name="RequestedPath">The path exactly as requested, for messages and progress.</param>
+    private sealed record WorkbookInput(string Path, string RequestedPath, WorkbookFormat Format);
 
     /// <summary>
     /// Hands out output names that collide with no existing file, no input of the batch, and no

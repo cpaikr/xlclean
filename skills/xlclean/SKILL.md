@@ -1,18 +1,18 @@
 ---
 name: xlclean
 disable-model-invocation: true
-description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values; remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles); or keep only named sheets, or one cell range of a sheet, for sharing, freezing the formulas that read what was removed. Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
+description: "Clean .xlsx, .xlsm, and .xlsb workbooks into new files with the xlclean CLI, leaving the originals untouched: replace formulas with their last saved values; remove unused cell styles and formats and merge identical formats (Excel's 'Too many different cell formats', thousands of copied styles); keep only named sheets, or one cell range of a sheet, for sharing, freezing the formulas that read what was removed; or run a named profile of these steps from rules the workbook holds in its _xlclean sheet. Excludes recalculating formulas, editing or reading cell contents, and .xls or CSV files. Explicit invocation only."
 ---
 
 # xlclean
 
 Turn a request to "paste values", "remove formulas", "값으로 변환", "clean up
-styles", "too many different cell formats", or "share only these sheets"
-(공유용 시트 추출) into one CLI run and a verified report of what was
-written. The tool copies each workbook, changes the copy, checks it against
-the source, and publishes it under a new name. Requires a
-shell that can run the executable; it needs no network and no Excel
-installation.
+styles", "too many different cell formats", "share only these sheets"
+(공유용 시트 추출), or "run the client profile" (프로필 실행) into one CLI
+run and a verified report of what was written. The tool copies each workbook,
+changes the copy, checks it against the source, and publishes it under a new
+name. Requires a shell that can run the executable; it needs no network and no
+Excel installation.
 
 ## Start with the available executable
 
@@ -40,6 +40,8 @@ or a failure to start.
 | A copy with only some sheets, formulas among them kept | `extract` |
 | Only some sheets, all as values | `extract`, then `values` on the `extract` output |
 | Only one block of a sheet (a report area, a print range) | `extract --range <sheet>!<area>` |
+| A named profile, or "by the rules in the file" (`_xlclean` sheet) | `run --profile <name>` |
+| Which profiles a workbook has, or whether its rules are valid | `profiles` |
 
 ## Constraints that change the answer
 
@@ -91,6 +93,20 @@ or a failure to start.
   comments, and controls that lie outside or cross the range are not
   removed: the file fails instead. Do not widen the range on your own;
   widening changes what is shared.
+- **`run` follows the workbook's own rules.** Each workbook holds them in a
+  sheet named `_xlclean` (possibly hidden), so one run can treat every workbook
+  differently. Use it only when the request names a profile or the rules in
+  the file; do not choose a profile for the user, and do not add options of
+  your own, since `run` takes none. When the profile name is not given, run
+  `profiles`, show what each profile does, and ask. Every profile removes the
+  `_xlclean` sheet and, unless a `keep-vba` row keeps it, the VBA project, even
+  a profile that only lists `values`; the limits of `extract` therefore apply
+  to every profile. The tool never writes the sheet. To help someone write
+  one, give them the rows from `xlclean run --help` to type in Excel, then
+  check the file with `profiles`. Releases up to 4.4.0 have neither command.
+- **The other commands ignore the rules.** `values`, `styles`, and `extract` do
+  not read `_xlclean`, and warn when their output still contains it. Pass that
+  warning on, since the sheet tells a reader what was removed for whom.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
@@ -106,8 +122,8 @@ or a failure to start.
 ## Run and interpret
 
 Pass every workbook of the request in one invocation with an explicit
-`--output` directory; quote paths. Capture the exit status and stdout. Stdout
-is one JSON document; stderr stays empty.
+`--output` directory (`profiles` takes none); quote paths. Capture the exit
+status and stdout. Stdout is one JSON document; stderr stays empty.
 
 | Exit | Meaning | Next step |
 | --- | --- | --- |
@@ -142,6 +158,13 @@ Read each file's `changes` before reporting success:
   With a range, an `INDIRECT` warning about conditional formats or
   validations also means those formulas may read a deleted cell: tell the
   user to check them, since the tool cannot.
+- `run`: `profile`, then `extract`, `values`, and `styles`, each as above, or
+  `null` for a step the profile does not run. The counts of `values` and
+  `styles` cover what `extract` left, so formulas it froze are only in
+  `frozenFormulas`.
+- `profiles` writes no file: a readable workbook has `status` `valid`, `output`
+  and `changes` are `null`, and `profiles` lists each profile's steps and
+  options. Empty `sheets` and `ranges` mean every sheet except `_xlclean`.
 
 ## Finish the task
 
@@ -155,4 +178,5 @@ status stand for current values when a staleness warning was returned. For
 name will no longer find it. For `extract`, name the kept and removed sheets
 and the frozen-formula count, and say that frozen values are only as current
 as the last save. With `--range`, name each kept range and the deleted-cell
-count, and say the cells kept their addresses.
+count, and say the cells kept their addresses. For `run`, name the profile and
+the steps it ran, and report each step the same way.

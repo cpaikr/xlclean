@@ -54,7 +54,8 @@ public static class FormulaRemovalEngine
             return ToBatchResult(WorkbookBatchPipeline.Run(
                 request.InputPaths,
                 request.OutputDirectory,
-                new FormulaRemovalOperation(request),
+                "_수식제거",
+                new FormulaRemovalOperation(request.Options),
                 progress,
                 cancellationToken));
         }
@@ -79,7 +80,7 @@ public static class FormulaRemovalEngine
                 statistics.ProcessedSheetCount,
                 statistics.ExcludedSheetCount,
                 statistics.RemovedTableFormulaDefinitionCount,
-                Array.AsReadOnly(statistics.Warnings.ToArray()))
+                [.. statistics.Warnings, .. outcome.OutputWarnings])
             : new FormulaRemovalFileResult(
                 outcome.InputPath,
                 outcome.OutputPath,
@@ -93,7 +94,7 @@ public static class FormulaRemovalEngine
 
     private static ConversionStatistics TransformWorkbook(
         WorkbookFile file,
-        FormulaRemovalRequest request,
+        FormulaRemovalOptions options,
         CancellationToken cancellationToken)
     {
         using SpreadsheetDocument document = SpreadsheetDocument.Open(
@@ -143,7 +144,7 @@ public static class FormulaRemovalEngine
 
             string sheetName = sheet.Name?.Value ??
                 throw new InvalidDataException("A worksheet has no name.");
-            if (FormulaScope.IsExcluded(sheetName, request.ExcludedSheetNamePatterns))
+            if (FormulaScope.IsExcluded(sheetName, options.ExcludedSheetNamePatterns))
             {
                 excludedSheets++;
                 continue;
@@ -154,11 +155,11 @@ public static class FormulaRemovalEngine
             removedTableFormulaDefinitions += RewriteTableFormulaDefinitions(
                 worksheetPart,
                 sheetName,
-                request.StartRow);
+                options.StartRow);
             removedFormulas += RewriteWorksheet(
                 worksheetPart,
                 sheetName,
-                request.StartRow,
+                options.StartRow,
                 file.Path,
                 cancellationToken);
             processedSheets++;
@@ -509,15 +510,13 @@ public static class FormulaRemovalEngine
     }
 
     /// <summary>Formula removal as a pipeline operation, dispatching on the workbook format.</summary>
-    private sealed class FormulaRemovalOperation(FormulaRemovalRequest request)
+    internal sealed class FormulaRemovalOperation(FormulaRemovalOptions options)
         : IWorkbookOperation<ConversionStatistics>
     {
-        public string OutputNameSuffix => "_수식제거";
-
         public ConversionStatistics Transform(WorkbookFile file, CancellationToken cancellationToken) =>
             file.Format == WorkbookFormat.Binary
-                ? XlsbFormulaRemover.Transform(file, request, cancellationToken)
-                : TransformWorkbook(file, request, cancellationToken);
+                ? XlsbFormulaRemover.Transform(file, options, cancellationToken)
+                : TransformWorkbook(file, options, cancellationToken);
 
         // The pipeline's reopen check covers what formula removal needs to prove.
         public void Verify(WorkbookFile file, ConversionStatistics changes, CancellationToken cancellationToken)

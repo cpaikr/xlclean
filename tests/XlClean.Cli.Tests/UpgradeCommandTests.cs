@@ -100,9 +100,12 @@ public sealed class UpgradeCommandTests
             ["upgrade", "--help"],
             output,
             TextWriter.Null,
-            UnexpectedConversion,
-            UnexpectedCleanup,
-            (_, _) => throw new AssertFailedException("The upgrade ran for help."),
+            new CommandEngines
+            {
+                Values = UnexpectedConversion,
+                Styles = UnexpectedCleanup,
+                Upgrade = (_, _) => throw new AssertFailedException("The upgrade ran for help."),
+            },
             CancellationToken.None);
 
         Assert.AreEqual(CliApplication.SuccessExitCode, exitCode);
@@ -121,9 +124,7 @@ public sealed class UpgradeCommandTests
             arguments,
             output,
             errors,
-            UnexpectedConversion,
-            UnexpectedCleanup,
-            upgrader,
+            new CommandEngines { Values = UnexpectedConversion, Styles = UnexpectedCleanup, Upgrade = upgrader },
             cancellationToken);
 
         Assert.AreEqual(string.Empty, errors.ToString());

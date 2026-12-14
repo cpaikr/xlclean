@@ -1,13 +1,30 @@
 namespace XlClean.Cli;
 
 using System.Diagnostics;
-using System.Globalization;
 using XlClean.Core;
 using XlClean.Core.Extract;
+using XlClean.Core.Profiles;
 
 internal static class CommandLineParser
 {
     private const string KeepVbaOption = "--keep-vba";
+
+    // The commands each option applies to. Short forms are listed beside their long form because a
+    // message quotes the option as typed.
+    private static readonly Dictionary<string, CliCommand[]> OptionCommands = new(StringComparer.Ordinal)
+    {
+        ["-o"] = [CliCommand.Values, CliCommand.Styles, CliCommand.Extract, CliCommand.Run],
+        ["--output"] = [CliCommand.Values, CliCommand.Styles, CliCommand.Extract, CliCommand.Run],
+        ["-r"] = [CliCommand.Values],
+        ["--start-row"] = [CliCommand.Values],
+        ["-x"] = [CliCommand.Values],
+        ["--exclude"] = [CliCommand.Values],
+        ["-s"] = [CliCommand.Extract],
+        ["--sheet"] = [CliCommand.Extract],
+        ["--range"] = [CliCommand.Extract],
+        [KeepVbaOption] = [CliCommand.Extract],
+        ["--profile"] = [CliCommand.Run],
+    };
 
     private static readonly Dictionary<string, CliCommand> Commands =
         Enum.GetValues<CliCommand>().ToDictionary(NameOf, StringComparer.Ordinal);
@@ -19,6 +36,8 @@ internal static class CommandLineParser
             CliCommand.Values => "values",
             CliCommand.Styles => "styles",
             CliCommand.Extract => "extract",
+            CliCommand.Run => "run",
+            CliCommand.Profiles => "profiles",
             CliCommand.Upgrade => "upgrade",
             _ => throw new ArgumentOutOfRangeException(nameof(command), command, null),
         };
@@ -128,19 +147,9 @@ internal static class CommandLineParser
         return CommandLineParseResult.Upgrade(checkOnly);
     }
 
-    // Every workbook command takes --output and workbooks; only values takes a scope, and only
-    // extract takes sheets, ranges, and --keep-vba.
     private static CommandLineParseResult ParseCommand(CliCommand command, IReadOnlyList<string> arguments)
     {
-        bool allowsScope = command == CliCommand.Values;
-        bool allowsSheets = command == CliCommand.Extract;
-        string? outputDirectory = null;
-        int startRow = 1;
-        bool startRowWasSet = false;
-        bool keepVbaProject = false;
-        List<string> excludedPatterns = [];
-        List<string> sheetNames = [];
-        Dictionary<string, CellArea> keptRanges = new(StringComparer.OrdinalIgnoreCase);
+        OptionValues values = new();
         List<string> inputPaths = [];
         bool optionsEnded = false;
 
@@ -153,79 +162,30 @@ internal static class CommandLineParser
                 continue;
             }
 
-            if (!optionsEnded && TrySplitLongOption(argument, out string option, out string? inlineValue))
+            if (optionsEnded || !argument.StartsWith('-'))
             {
-                CommandLineParseResult? failure = option == KeepVbaOption
-                    ? SetKeepVbaProject(command, inlineValue, ref keepVbaProject)
-                    : ParseLongOption(
-                        command,
-                        allowsScope,
-                        option,
-                        inlineValue,
-                        arguments,
-                        ref index,
-                        ref outputDirectory,
-                        ref startRow,
-                        ref startRowWasSet,
-                        excludedPatterns,
-                        sheetNames,
-                        keptRanges);
-                if (failure is not null)
-                {
-                    return failure;
-                }
-
+                inputPaths.Add(argument);
                 continue;
             }
 
-            if (!optionsEnded && (argument == "-o" || (allowsScope && argument is "-r" or "-x") || (allowsSheets && argument == "-s")))
+            (string option, string? inlineValue) = SplitOption(argument);
+            if (ParseOption(command, option, inlineValue, arguments, ref index, values) is { } error)
             {
-                string? value = ReadFollowingValue(arguments, ref index);
-                if (value is null)
-                {
-                    return CommandLineParseResult.Failure(command, $"Option '{argument}' requires a value.");
-                }
-
-                string? error = argument switch
-                {
-                    "-o" => SetOutputDirectory(value, ref outputDirectory),
-                    "-r" => SetStartRow(value, ref startRow, ref startRowWasSet),
-                    "-x" => AddExcludedPattern(value, excludedPatterns),
-                    "-s" => AddSheetName(value, sheetNames),
-                    _ => throw new UnreachableException(),
-                };
-                if (error is not null)
-                {
-                    return CommandLineParseResult.Failure(command, error);
-                }
-
-                continue;
+                return CommandLineParseResult.Failure(command, error);
             }
-
-            if (!optionsEnded && !allowsSheets && argument == "-s")
-            {
-                return CommandLineParseResult.Failure(command, "Option '-s' applies only to 'xlclean extract'.");
-            }
-
-            if (!optionsEnded && !allowsScope && argument is "-r" or "-x")
-            {
-                return CommandLineParseResult.Failure(command, $"Option '{argument}' applies only to 'xlclean values'.");
-            }
-
-            if (!optionsEnded && argument.StartsWith('-'))
-            {
-                return CommandLineParseResult.Failure(command, $"Unknown option '{argument}'.");
-            }
-
-            inputPaths.Add(argument);
         }
 
-        if (outputDirectory is null)
+        if (OptionCommands["--profile"].Contains(command) && values.ProfileName is null)
+        {
+            return CommandLineParseResult.Failure(command, "Required option '--profile' was not provided.");
+        }
+
+        if (OptionCommands["--output"].Contains(command) && values.OutputDirectory is null)
         {
             return CommandLineParseResult.Failure(command, "Required option '--output' was not provided.");
         }
 
-        if (allowsSheets && sheetNames.Count == 0)
+        if (OptionCommands["--sheet"].Contains(command) && values.SheetNames.Count == 0)
         {
             return CommandLineParseResult.Failure(command, "At least one '--sheet' or '--range' option is required.");
         }
@@ -237,191 +197,68 @@ internal static class CommandLineParser
 
         return CommandLineParseResult.Success(command, new CommandLineOptions(
             inputPaths.AsReadOnly(),
-            outputDirectory,
-            startRow,
-            excludedPatterns.AsReadOnly(),
-            sheetNames.AsReadOnly(),
-            keptRanges.AsReadOnly(),
-            keepVbaProject));
+            values.OutputDirectory,
+            values.StartRow ?? 1,
+            values.ExcludedPatterns.AsReadOnly(),
+            values.SheetNames.AsReadOnly(),
+            values.KeptRanges.AsReadOnly(),
+            values.KeepVbaProject,
+            values.ProfileName));
     }
 
-    private static CommandLineParseResult? ParseLongOption(
+    /// <summary>Reads one option and its value into <paramref name="values"/>.</summary>
+    /// <returns>What is wrong with it; null when nothing is.</returns>
+    private static string? ParseOption(
         CliCommand command,
-        bool allowsScope,
         string option,
         string? inlineValue,
         IReadOnlyList<string> arguments,
         ref int index,
-        ref string? outputDirectory,
-        ref int startRow,
-        ref bool startRowWasSet,
-        List<string> excludedPatterns,
-        List<string> sheetNames,
-        Dictionary<string, CellArea> keptRanges)
+        OptionValues values)
     {
-        bool allowsSheets = command == CliCommand.Extract;
-        if (!allowsScope && option is "--start-row" or "--exclude")
+        if (!OptionCommands.TryGetValue(option, out CliCommand[]? commands))
         {
-            return CommandLineParseResult.Failure(command, $"Option '{option}' applies only to 'xlclean values'.");
+            return $"Unknown option '{option}'.";
         }
 
-        if (!allowsSheets && option is "--sheet" or "--range")
+        if (!commands.Contains(command))
         {
-            return CommandLineParseResult.Failure(command, $"Option '{option}' applies only to 'xlclean extract'.");
+            return commands.Length == 1
+                ? $"Option '{option}' applies only to 'xlclean {NameOf(commands[0])}'."
+                : $"'xlclean {NameOf(command)}' takes no '{option}' option.";
         }
 
-        if (option is not ("--output" or "--sheet" or "--range") && !(allowsScope && option is "--start-row" or "--exclude"))
+        // The only flag: no value, once.
+        if (option == KeepVbaOption)
         {
-            return CommandLineParseResult.Failure(command, $"Unknown option '{option}'.");
+            return inlineValue is null ? values.SetKeepVbaProject() : $"Option '{option}' does not take a value.";
         }
 
         string? value = inlineValue ?? ReadFollowingValue(arguments, ref index);
         if (string.IsNullOrWhiteSpace(value))
         {
-            return CommandLineParseResult.Failure(command, $"Option '{option}' requires a value.");
+            return $"Option '{option}' requires a value.";
         }
 
-        string? error = option switch
+        return option switch
         {
-            "--output" => SetOutputDirectory(value, ref outputDirectory),
-            "--start-row" => SetStartRow(value, ref startRow, ref startRowWasSet),
-            "--exclude" => AddExcludedPattern(value, excludedPatterns),
-            "--sheet" => AddSheetName(value, sheetNames),
-            "--range" => AddKeptRange(value, sheetNames, keptRanges),
+            "-o" or "--output" => values.SetOutputDirectory(value),
+            "-r" or "--start-row" => values.SetStartRow(value),
+            "-x" or "--exclude" => values.AddExcludedPattern(value),
+            "-s" or "--sheet" => values.AddSheetName(value),
+            "--range" => values.AddKeptRange(value),
+            "--profile" => values.SetProfileName(value),
             _ => throw new UnreachableException(),
         };
-        return error is null ? null : CommandLineParseResult.Failure(command, error);
     }
 
-    // A flag: extract only, no value, once.
-    private static CommandLineParseResult? SetKeepVbaProject(CliCommand command, string? inlineValue, ref bool keepVbaProject)
+    // Only a long option takes its value after '='.
+    private static (string Option, string? InlineValue) SplitOption(string argument)
     {
-        string? error = command != CliCommand.Extract
-            ? $"Option '{KeepVbaOption}' applies only to 'xlclean extract'."
-            : inlineValue is not null
-                ? $"Option '{KeepVbaOption}' does not take a value."
-                : keepVbaProject
-                    ? $"Option '{KeepVbaOption}' was provided more than once."
-                    : null;
-        if (error is not null)
-        {
-            return CommandLineParseResult.Failure(command, error);
-        }
-
-        keepVbaProject = true;
-        return null;
-    }
-
-    private static string? SetOutputDirectory(
-        string value,
-        ref string? outputDirectory)
-    {
-        if (outputDirectory is not null)
-        {
-            return "Option '--output' was provided more than once.";
-        }
-
-        outputDirectory = value;
-        return null;
-    }
-
-    private static string? SetStartRow(
-        string value,
-        ref int startRow,
-        ref bool startRowWasSet)
-    {
-        if (startRowWasSet)
-        {
-            return "Option '--start-row' was provided more than once.";
-        }
-
-        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed) ||
-            parsed is < 1 or > FormulaRemovalRequest.MaximumRowNumber)
-        {
-            return $"Start row must be an integer from 1 to {FormulaRemovalRequest.MaximumRowNumber}.";
-        }
-
-        startRow = parsed;
-        startRowWasSet = true;
-        return null;
-    }
-
-    private static string? AddExcludedPattern(
-        string value,
-        List<string> excludedPatterns)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return "Excluded sheet patterns cannot be blank.";
-        }
-
-        excludedPatterns.Add(value);
-        return null;
-    }
-
-    // Excel compares sheet names ignoring case, so naming a sheet twice is a mistake.
-    private static string? AddSheetName(string value, List<string> sheetNames)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return "Sheet names cannot be blank.";
-        }
-
-        if (sheetNames.Contains(value, StringComparer.OrdinalIgnoreCase))
-        {
-            return SheetExtractionRequest.DuplicateSheetMessage(value);
-        }
-
-        sheetNames.Add(value);
-        return null;
-    }
-
-    // <sheet>!<area>, split at the last '!' because a sheet name may contain one and an area
-    // cannot. The sheet is kept like a --sheet, so naming it again either way is a mistake.
-    private static string? AddKeptRange(string value, List<string> sheetNames, Dictionary<string, CellArea> keptRanges)
-    {
-        int separator = value.LastIndexOf('!');
-        if (separator <= 0 || string.IsNullOrWhiteSpace(value[..separator]))
-        {
-            return $"Range '{value}' must be written as <sheet>!<area>, such as Data!A1:F200.";
-        }
-
-        if (!CellArea.TryParse(value[(separator + 1)..], out CellArea? area))
-        {
-            return $"Range '{value}' does not end in an area such as A1, A1:F200, A:C, or 1:10.";
-        }
-
-        string sheetName = value[..separator];
-        string? error = AddSheetName(sheetName, sheetNames);
-        if (error is null)
-        {
-            keptRanges.Add(sheetName, area);
-        }
-
-        return error;
-    }
-
-    private static bool TrySplitLongOption(
-        string argument,
-        out string option,
-        out string? inlineValue)
-    {
-        option = argument;
-        inlineValue = null;
-
-        if (!argument.StartsWith("--", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
         int equalsIndex = argument.IndexOf('=', StringComparison.Ordinal);
-        if (equalsIndex >= 0)
-        {
-            option = argument[..equalsIndex];
-            inlineValue = argument[(equalsIndex + 1)..];
-        }
-
-        return true;
+        return argument.StartsWith("--", StringComparison.Ordinal) && equalsIndex >= 0
+            ? (argument[..equalsIndex], argument[(equalsIndex + 1)..])
+            : (argument, null);
     }
 
     private static string? ReadFollowingValue(IReadOnlyList<string> arguments, ref int index)
@@ -440,25 +277,139 @@ internal static class CommandLineParser
         index++;
         return value;
     }
+
+    /// <summary>The options read so far. Each method returns what is wrong with a value, or null.</summary>
+    private sealed class OptionValues
+    {
+        public string? OutputDirectory { get; private set; }
+
+        public string? ProfileName { get; private set; }
+
+        public int? StartRow { get; private set; }
+
+        public bool KeepVbaProject { get; private set; }
+
+        public List<string> ExcludedPatterns { get; } = [];
+
+        public List<string> SheetNames { get; } = [];
+
+        public Dictionary<string, CellArea> KeptRanges { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public string? SetOutputDirectory(string value)
+        {
+            if (OutputDirectory is not null)
+            {
+                return Repeated("--output");
+            }
+
+            OutputDirectory = value;
+            return null;
+        }
+
+        public string? SetProfileName(string value)
+        {
+            if (ProfileName is not null)
+            {
+                return Repeated("--profile");
+            }
+
+            if (!CleaningProfile.IsValidName(value))
+            {
+                return $"Profile name '{value}' {CleaningProfile.NameRule}.";
+            }
+
+            ProfileName = value;
+            return null;
+        }
+
+        public string? SetStartRow(string value)
+        {
+            if (StartRow is not null)
+            {
+                return Repeated("--start-row");
+            }
+
+            if (!FormulaRemovalRequest.TryParseStartRow(value, out int startRow, out string? error))
+            {
+                return error;
+            }
+
+            StartRow = startRow;
+            return null;
+        }
+
+        public string? SetKeepVbaProject()
+        {
+            if (KeepVbaProject)
+            {
+                return Repeated(KeepVbaOption);
+            }
+
+            KeepVbaProject = true;
+            return null;
+        }
+
+        public string? AddExcludedPattern(string value)
+        {
+            ExcludedPatterns.Add(value);
+            return null;
+        }
+
+        // Excel compares sheet names ignoring case, so naming a sheet twice is a mistake.
+        public string? AddSheetName(string value)
+        {
+            if (SheetNames.Contains(value, StringComparer.OrdinalIgnoreCase))
+            {
+                return SheetExtractionRequest.DuplicateSheetMessage(value);
+            }
+
+            SheetNames.Add(value);
+            return null;
+        }
+
+        // The sheet is kept like a --sheet, so naming it again either way is a mistake.
+        public string? AddKeptRange(string value)
+        {
+            if (!SheetRange.TryParse(value, out SheetRange? range, out string? error))
+            {
+                return error;
+            }
+
+            error = AddSheetName(range.Sheet);
+            if (error is null)
+            {
+                KeptRanges.Add(range.Sheet, range.Range);
+            }
+
+            return error;
+        }
+
+        private static string Repeated(string option) => $"Option '{option}' was provided more than once.";
+    }
 }
 
+/// <param name="OutputDirectory">The destination; null only for profiles, which writes no file.</param>
 /// <param name="SheetNames">The worksheets extract keeps, from --sheet and --range in command-line order; empty for other commands.</param>
 /// <param name="KeptRanges">The area extract keeps of each sheet named by --range; empty for other commands.</param>
 /// <param name="KeepVbaProject">Whether extract keeps the VBA project; false for other commands.</param>
+/// <param name="ProfileName">The profile run uses; null for other commands.</param>
 internal sealed record CommandLineOptions(
     IReadOnlyList<string> InputPaths,
-    string OutputDirectory,
+    string? OutputDirectory,
     int StartRow,
     IReadOnlyList<string> ExcludedSheetNamePatterns,
     IReadOnlyList<string> SheetNames,
     IReadOnlyDictionary<string, CellArea> KeptRanges,
-    bool KeepVbaProject);
+    bool KeepVbaProject,
+    string? ProfileName);
 
 internal enum CliCommand
 {
     Values,
     Styles,
     Extract,
+    Run,
+    Profiles,
     Upgrade,
 }
 
@@ -474,7 +425,7 @@ internal enum CommandLineParseKind
 /// The command the arguments selected. For help it chooses between root and
 /// command help; for a failure it is null when no valid command was given.
 /// </param>
-/// <param name="Options">The workbook options of a successful values, styles, or extract command.</param>
+/// <param name="Options">The workbook options of a successful command other than upgrade.</param>
 /// <param name="CheckOnly">Whether a successful upgrade command only reports.</param>
 internal sealed record CommandLineParseResult(
     CommandLineParseKind Kind,

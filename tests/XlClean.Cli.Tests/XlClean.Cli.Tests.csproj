@@ -14,7 +14,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- An Excel-saved .xlsb; see ..\XlClean.Core.Tests\Fixtures\README.md. -->
+    <!-- Saved by desktop Excel; see ..\XlClean.Core.Tests\Fixtures\README.md. -->
     <None Include="..\XlClean.Core.Tests\Fixtures\ExtractExternal.xlsb" Link="Fixtures\ExtractExternal.xlsb" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\XlClean.Core.Tests\Fixtures\Profiles.xlsx" Link="Fixtures\Profiles.xlsx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\XlClean.Core.Tests\Fixtures\Profiles.xlsb" Link="Fixtures\Profiles.xlsb" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

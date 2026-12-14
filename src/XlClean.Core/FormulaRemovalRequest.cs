@@ -1,5 +1,8 @@
 namespace XlClean.Core;
 
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+
 /// <summary>
 /// Describes one immutable batch of workbook conversions.
 /// </summary>
@@ -53,17 +56,9 @@ public sealed class FormulaRemovalRequest
                 $"The start row must be between 1 and {MaximumRowNumber:N0}.");
         }
 
-        string[] patterns = (excludedSheetNamePatterns ?? [])
-            .Select(pattern => pattern?.Trim())
-            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
-            .Select(pattern => pattern!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
         InputPaths = Array.AsReadOnly(inputs);
         OutputDirectory = Path.GetFullPath(outputDirectory);
-        StartRow = startRow;
-        ExcludedSheetNamePatterns = Array.AsReadOnly(patterns);
+        Options = FormulaRemovalOptions.Create(startRow, excludedSheetNamePatterns ?? []);
     }
 
     /// <summary>
@@ -79,10 +74,46 @@ public sealed class FormulaRemovalRequest
     /// <summary>
     /// Gets the first row whose cell formulas are converted.
     /// </summary>
-    public int StartRow { get; }
+    public int StartRow => Options.StartRow;
 
     /// <summary>
     /// Gets the case-insensitive sheet-name substrings that remain unchanged.
     /// </summary>
-    public IReadOnlyList<string> ExcludedSheetNamePatterns { get; }
+    public IReadOnlyList<string> ExcludedSheetNamePatterns => Options.ExcludedSheetNamePatterns;
+
+    /// <summary>Gets the part of the request that applies to each workbook.</summary>
+    internal FormulaRemovalOptions Options { get; }
+
+    /// <summary>Reads a start row written as plain digits, as the command line and a profile take it.</summary>
+    /// <param name="text">The row as written.</param>
+    /// <param name="startRow">The row; 0 when the text is not one.</param>
+    /// <param name="error">What is wrong with the text; null when it is a row.</param>
+    public static bool TryParseStartRow(string text, out int startRow, [NotNullWhen(false)] out string? error)
+    {
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out startRow) &&
+            startRow is >= 1 and <= MaximumRowNumber)
+        {
+            error = null;
+            return true;
+        }
+
+        startRow = 0;
+        error = $"Start row must be an integer from 1 to {MaximumRowNumber}.";
+        return false;
+    }
+}
+
+/// <summary>What formula removal does to one workbook, whatever batch or chain it runs in.</summary>
+internal sealed record FormulaRemovalOptions(int StartRow, IReadOnlyList<string> ExcludedSheetNamePatterns)
+{
+    /// <summary>Trims the patterns and drops blank and repeated ones.</summary>
+    public static FormulaRemovalOptions Create(int startRow, IEnumerable<string> excludedSheetNamePatterns) =>
+        new(
+            startRow,
+            Array.AsReadOnly(excludedSheetNamePatterns
+                .Select(pattern => pattern?.Trim())
+                .OfType<string>()
+                .Where(pattern => pattern.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()));
 }

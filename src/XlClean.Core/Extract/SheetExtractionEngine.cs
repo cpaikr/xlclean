@@ -143,9 +143,47 @@ public sealed record SheetExtractionChanges(
 }
 
 /// <summary>A limited sheet and its kept range.</summary>
-/// <param name="Sheet">The sheet name with its workbook spelling.</param>
+/// <param name="Sheet">The sheet name: the workbook's spelling in a result, as written in a request.</param>
 /// <param name="Range">The cells the sheet keeps.</param>
-public sealed record SheetRange(string Sheet, CellArea Range);
+public sealed record SheetRange(string Sheet, CellArea Range)
+{
+    /// <summary>
+    /// Reads <c>Sheet!A1:F200</c>, as the command line and a profile take it. The text splits at
+    /// its last '!', because a sheet name may contain one and an area cannot.
+    /// </summary>
+    /// <param name="text">The sheet and area as written.</param>
+    /// <param name="range">The sheet and its range; null when the text is not one.</param>
+    /// <param name="error">What is wrong with the text; null when it is a range.</param>
+    public static bool TryParse(string text, [NotNullWhen(true)] out SheetRange? range, [NotNullWhen(false)] out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        range = null;
+        int separator = text.LastIndexOf('!');
+        if (separator <= 0 || string.IsNullOrWhiteSpace(text[..separator]))
+        {
+            error = $"Range '{text}' must be written as <sheet>!<area>, such as Data!A1:F200.";
+            return false;
+        }
+
+        if (!CellArea.TryParse(text[(separator + 1)..], out CellArea? area))
+        {
+            error = $"Range '{text}' does not end in an area such as A1, A1:F200, A:C, or 1:10.";
+            return false;
+        }
+
+        range = new SheetRange(text[..separator], area);
+        error = null;
+        return true;
+    }
+}
+
+/// <summary>What sheet extraction does to one workbook, whatever batch or chain it runs in.</summary>
+/// <param name="SheetNames">Every worksheet to keep, including the limited ones.</param>
+/// <param name="KeptRanges">The kept range of each limited sheet, by a name that <paramref name="SheetNames"/> has.</param>
+internal sealed record SheetExtractionOptions(
+    IReadOnlyList<string> SheetNames,
+    IReadOnlyDictionary<string, CellArea> KeptRanges,
+    bool KeepVbaProject);
 
 /// <summary>The observable outcome for one input workbook.</summary>
 /// <param name="Changes">What changed; null exactly when the workbook failed.</param>
@@ -297,7 +335,8 @@ public static class SheetExtractionEngine
                     return ToBatchResult(WorkbookBatchPipeline.Run(
                         request.InputPaths,
                         request.OutputDirectory,
-                        new SheetExtractionOperation(request),
+                        "_시트추출",
+                        new SheetExtractionOperation(new SheetExtractionOptions(request.SheetNames, request.KeptRanges, request.KeepVbaProject)),
                         progress,
                         cancellationToken));
                 }
@@ -332,7 +371,7 @@ public static class SheetExtractionEngine
         $"{count} hyperlinks {HyperlinkOutsideRangeWarningPhrase}, which were deleted, so they lead to empty cells.";
 
     internal static string VbaProjectRemovedWarning() =>
-        $"The {VbaProjectRemovedWarningPhrase}; pass --keep-vba to keep it.";
+        $"The {VbaProjectRemovedWarningPhrase}; use the keep-vba option to keep it.";
 
     internal static string VbaProjectKeptWarning() =>
         $"The {VbaProjectKeptWarningPhrase} and its code was not checked; macros that refer to removed sheets will fail.";
@@ -362,7 +401,7 @@ public static class SheetExtractionEngine
             outcome.FailureKind,
             outcome.ErrorMessage,
             outcome.Changes?.Changes,
-            outcome.Changes?.Warnings ?? Array.Empty<string>())));
+            [.. outcome.Changes?.Warnings ?? [], .. outcome.OutputWarnings])));
 
     /// <summary>What a verifier found, for the engine to compare with what the transform reported.</summary>
     /// <param name="RemovedVbaProject">Whether the source had a VBA project that the output no longer has.</param>
@@ -390,20 +429,18 @@ public static class SheetExtractionEngine
     /// result types, and this dispatch are format-independent; each format supplies a transform
     /// and a verifier.
     /// </summary>
-    private sealed class SheetExtractionOperation(SheetExtractionRequest request)
+    internal sealed class SheetExtractionOperation(SheetExtractionOptions options)
         : IWorkbookOperation<SheetExtractionReport>
     {
-        public string OutputNameSuffix => "_시트추출";
-
         public SheetExtractionReport Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
             SheetExtractionReport report = file.Format == WorkbookFormat.Binary
-                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeptRanges, request.KeepVbaProject, cancellationToken)
-                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(
+                ? XlsbSheetExtractor.Transform(file, options.SheetNames, options.KeptRanges, options.KeepVbaProject, cancellationToken)
+                : OpenXmlWorkbook.DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(
                     file,
-                    request.SheetNames,
-                    request.KeptRanges,
-                    request.KeepVbaProject,
+                    options.SheetNames,
+                    options.KeptRanges,
+                    options.KeepVbaProject,
                     cancellationToken));
             List<string> warnings = [.. report.Warnings];
             if (report.IndirectLocations > 0)
@@ -423,19 +460,19 @@ public static class SheetExtractionEngine
         {
             ExtractVerification verified = file.Format == WorkbookFormat.Binary
                 ? XlsbExtractVerifier.Verify(
-                    file.InputPath,
+                    file.SourcePath,
                     file.Path,
-                    request.SheetNames,
-                    request.KeptRanges,
-                    request.KeepVbaProject,
+                    options.SheetNames,
+                    options.KeptRanges,
+                    options.KeepVbaProject,
                     changes.Changes,
                     cancellationToken)
-                : DescribingMalformedPackage(() => OpenXmlExtractVerifier.Verify(
-                    file.InputPath,
+                : OpenXmlWorkbook.DescribingMalformedPackage(() => OpenXmlExtractVerifier.Verify(
+                    file.SourcePath,
                     file.Path,
-                    request.SheetNames,
-                    request.KeptRanges,
-                    request.KeepVbaProject,
+                    options.SheetNames,
+                    options.KeptRanges,
+                    options.KeepVbaProject,
                     cancellationToken));
 
             // The JSON result reports these, so they are checked like the counts the verifiers check.
@@ -454,22 +491,6 @@ public static class SheetExtractionEngine
             {
                 throw new ExtractVerificationException(
                     $"{verified.RemovedCells} source cells are missing from the output, but the extraction reported {changes.Changes.RemovedCells}.");
-            }
-        }
-
-        // System.IO.Packaging reports a malformed relationship target, such as one
-        // PackUriHelper.ResolvePartUri cannot resolve, as an ArgumentException, which the pipeline
-        // would report as invalid input. It describes the workbook, as the pipeline already
-        // treats it for .xlsb.
-        private static T DescribingMalformedPackage<T>(Func<T> step)
-        {
-            try
-            {
-                return step();
-            }
-            catch (ArgumentException exception)
-            {
-                throw new InvalidDataException($"The workbook package is malformed: {exception.Message}", exception);
             }
         }
     }

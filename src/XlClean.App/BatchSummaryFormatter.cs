@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using XlClean.Core;
+using XlClean.Core.Profiles;
 
 /// <summary>
 /// Produces bounded, recovery-oriented Korean summaries for the native app.
@@ -249,9 +250,9 @@ internal static partial class BatchSummaryFormatter
     }
 
     // The engines word warnings in English for the CLI. The app explains in Korean the ones it
-    // recognizes by the phrases StyleCleanupEngine publishes (and the formula engine's manual
-    // calculation wording), keeping the count the warning carries, and shows any other warning
-    // as is. Matching uses the raw text because FormatMessage truncates.
+    // recognizes by the phrases StyleCleanupEngine and RuleSheet publish (and the formula engine's
+    // manual calculation wording), keeping the count the warning carries, and shows any other
+    // warning as is. Matching uses the raw text because FormatMessage truncates.
     private static string FormatWarning(string? warning)
     {
         string raw = warning ?? string.Empty;
@@ -271,6 +272,11 @@ internal static partial class BatchSummaryFormatter
             return $"정리한 뒤에도 셀 서식과 스타일 서식{CountSuffix(raw, "가", "이")} Excel 한도 " +
                 $"{Invariant(StyleCleanupEngine.FormatRecordLimit)}개를 넘습니다. " +
                 "'셀 서식이 너무 많습니다' 오류가 계속될 수 있습니다.";
+        }
+
+        if (raw.Contains(RuleSheet.KeptWarningPhrase, StringComparison.Ordinal))
+        {
+            return $"출력 파일에 정리 규칙을 적은 {RuleSheet.Name} 시트가 남아 있습니다. 다른 사람에게 보내기 전에 지우세요.";
         }
 
         string formatted = FormatMessage(raw);
