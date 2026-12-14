@@ -256,8 +256,9 @@ internal static class CliApplication
         """
         Clean each workbook by a named profile from the rules it carries in its own
         _xlclean sheet, and publish one output for each. A profile always extracts,
-        which removes the _xlclean sheet and the VBA project, and then replaces
-        formulas and cleans styles when its rows turn those steps on.
+        which removes the _xlclean sheet and, without a keep-vba row, the VBA
+        project. It then replaces formulas and cleans styles when its rows turn those
+        steps on.
 
         Usage:
           xlclean run --profile <name> --output <directory> <workbook>...

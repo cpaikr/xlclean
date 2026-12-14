@@ -2,6 +2,7 @@ namespace XlClean.Core.Profiles;
 
 using System.Globalization;
 using System.IO.Packaging;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -204,9 +205,28 @@ internal static partial class RuleSheetReader
         return strings;
     }
 
-    // CT_Rst: plain text, or runs of formatted text. Phonetic text (rPh) is not part of the value.
-    private static string RichText(XElement richText) =>
-        Unescape(string.Concat(richText.Elements(Main + "t").Concat(richText.Elements(Main + "r").Elements(Main + "t")).Select(text => text.Value)));
+    // CT_Rst: plain text, or runs of formatted text. Phonetic text is not part of the value.
+    private static string RichText(XElement richText)
+    {
+        StringBuilder text = new();
+        foreach (XElement child in richText.Elements())
+        {
+            if (child.Name == Main + "t")
+            {
+                text.Append(child.Value);
+            }
+            else if (child.Name == Main + "r" && child.Elements().All(part => part.Name == Main + "rPr" || part.Name == Main + "t"))
+            {
+                text.AppendJoin(string.Empty, child.Elements(Main + "t").Select(part => part.Value));
+            }
+            else if (child.Name != Main + "rPh" && child.Name != Main + "phoneticPr")
+            {
+                throw Unreadable(child.Name.LocalName);
+            }
+        }
+
+        return Unescape(text.ToString());
+    }
 
     // ST_Xstring (ECMA-376 Part 1, 22.9.2.19) writes a character XML cannot hold as _xHHHH_, and an
     // underscore that would start such a sequence as _x005F_. Excel saves a carriage return so.

@@ -112,6 +112,8 @@ public sealed class RuleSheetReaderTests
     [DataRow("""<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice><row r="4"/></mc:Choice></mc:AlternateContent>""", "mc:AlternateContent")]
     [DataRow("""<row r="4"><extLst/></row>""", "extLst")]
     [DataRow("""<row r="4"><c r="A4"><x:v xmlns:x="urn:x">p</x:v></c></row>""", "v")]
+    [DataRow("""<row r="4"><c r="A4" t="inlineStr"><is><t>p</t><x:more xmlns:x="urn:x">q</x:more></is></c></row>""", "more")]
+    [DataRow("""<row r="4"><c r="A4" t="inlineStr"><is><r><x:more xmlns:x="urn:x"/><t>p</t></r></is></c></row>""", "r")]
     public void XlsxContentThatCouldHideARuleFails(string content, string element)
     {
         string input = SaveXlsx(SheetData("p|values") + content);
