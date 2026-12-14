@@ -95,6 +95,10 @@ files, without modifying source workbooks or overwriting earlier outputs.
   project.
 - [x] Release 4.3.0 with `extract` in Core and the CLI (2026-12-14).
 - [ ] Add `extract` to the GUI.
+- [x] Design `extract --range`: keep one rectangle of a kept sheet and freeze
+  what reads the rest ([plans/extract-range.md](plans/extract-range.md),
+  2026-12-14).
+- [ ] Build `extract --range` for `.xlsx`/`.xlsm`, the CLI, and `.xlsb`.
 
 ## Product constraints
 
