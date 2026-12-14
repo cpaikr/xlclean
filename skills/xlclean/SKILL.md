@@ -85,10 +85,12 @@ or a failure to start.
   `CELL`, `ABSREF`, `ACTIVE.CELL`, or `SELECTION`, whose reads are not all
   written in their arguments. Names that read outside, call those functions,
   hold relative references to a limited sheet, or hold references without a
-  sheet (`A1`, `!A1`) are deleted. Tables, pivot tables, charts, pictures,
-  comments, controls, and merged cells that lie outside or cross the range
-  are not removed: the file fails instead. Do not widen the range on your
-  own; widening changes what is shared.
+  sheet (`A1`, `!A1`) are deleted. Merged cells, hyperlinks, conditional
+  formats, and validations wholly outside the range are dropped; one that
+  crosses the edge fails the file. Tables, pivot tables, charts, pictures,
+  comments, and controls that lie outside or cross the range are not
+  removed: the file fails instead. Do not widen the range on your own;
+  widening changes what is shared.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
