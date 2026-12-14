@@ -306,16 +306,22 @@ internal static class OpenXmlFormulaScanner
                     result.MarkSpill();
                 }
 
-                if (ExcelFunctionNames.IsUserDefined(word))
-                {
-                    result.MarkUserFunction();
-                }
+                MarkIfUserDefined(word);
 
                 result.AddName(new NameReference(null, word));
                 return true;
             }
 
             return Classify(word, null, external: false);
+        }
+
+        // A call, qualified or not, to a function Excel does not define.
+        private void MarkIfUserDefined(string function)
+        {
+            if (ExcelFunctionNames.IsUserDefined(function))
+            {
+                result.MarkUserFunction();
+            }
         }
 
         // At '!' in a defined name: "!$A$1" or "!A:A" reads the sheet the name is used on. Only a
@@ -535,6 +541,7 @@ internal static class OpenXmlFormulaScanner
                     }
 
                     result.AddName(new NameReference(sheet.First, word));
+                    MarkIfUserDefined(word);
                 }
 
                 return true;
@@ -683,7 +690,13 @@ internal static class OpenXmlFormulaScanner
                 }
 
                 result.AddName(new NameReference(null, name, WorkbookLevel: true));
-                return Peek == '(' || MarkReference();
+                if (Peek == '(')
+                {
+                    MarkIfUserDefined(name);
+                    return true;
+                }
+
+                return MarkReference();
             }
 
             if (Peek == '\'')

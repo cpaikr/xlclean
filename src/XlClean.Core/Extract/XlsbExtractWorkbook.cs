@@ -69,6 +69,9 @@ internal sealed class XlsbExtractWorkbook
     // reference, and PtgFuncVar(2, 0x00FF) (Excel 16, 2026-12-14). The name itself is #NAME?.
     private const string SpillFunction = "_xlfn.ANCHORARRAY";
 
+    // BrtName (2.4.718) fFutureFunction, bit 17 of the flags.
+    private const uint FutureFunctionFlag = 0x0002_0000;
+
     // SHEET and SHEETS reach the formula grammar only as future-function names.
     private static readonly HashSet<string> SheetDependentFutureFunctions =
         new(["_xlfn.SHEET", "_xlfn.SHEETS"], StringComparer.OrdinalIgnoreCase);
@@ -221,10 +224,13 @@ internal sealed class XlsbExtractWorkbook
             .Select(pair => pair.index)];
 
         // Zero-based positions of the workbook-level names of future functions, the only names a
-        // call to function 0x00FF may use without calling a user-defined function.
+        // call to function 0x00FF may use without calling a user-defined function. Excel sets
+        // fFutureFunction on LET and LAMBDA parameters (_xlpm.) too, so the prefix decides.
         HashSet<int> futureFunctionNames = [.. nameRecords
             .Select((name, index) => (name, index))
-            .Where(pair => pair.name.Scope == WorkbookScope && ExcelFunctionNames.IsFutureFunction(pair.name.Name))
+            .Where(pair => pair.name.Scope == WorkbookScope &&
+                (pair.name.Flags & FutureFunctionFlag) != 0 &&
+                ExcelFunctionNames.IsFutureFunction(pair.name.Name))
             .Select(pair => pair.index)];
 
         XlsbExtractWorkbook workbook = new(

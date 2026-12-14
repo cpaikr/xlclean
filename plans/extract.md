@@ -160,6 +160,8 @@ call to a function Excel does not define is told apart per format:
 - **SpreadsheetML** stores every call as text: an identifier followed by `(`.
   It is user-defined unless it carries a future-function prefix (`_xlfn.`,
   which covers `_xlfn._xlws.`, or `_xlws.`) or names a built-in function.
+  Calls qualified by a sheet (`Sheet1!F(`) or by this workbook (`[0]!F(`)
+  are judged the same way.
   The built-in list (`ExcelFunctionNames`) is the 475 names of the
   [MS-XLSB] 2.5.98.10 Ftab table, every row but 0x00FF, plus `CONVERT`,
   which Excel 16 stores as function 0x01D4 although the table omits it.
@@ -172,13 +174,22 @@ call to a function Excel does not define is told apart per format:
   then PtgFuncVar with tab 0x00FF and one more parameter than the arguments
   (Excel 16: `=MyFunc(1)` is `23 05000000 1E0100 42 02 FF00`, with name 5
   `MyFunc`; Excel adds a `BrtName` for each such function). Which name token
-  a call uses is not tracked, since that needs every built-in function's
-  parameter count. Instead, a formula calls a user-defined function when it
-  has more 0x00FF calls than name tokens that resolve, by index, to a
-  workbook-level name with a future-function prefix. Such names appear only
-  as the function of a call, so a user-defined call cannot hide. A LAMBDA
-  called in place (`LAMBDA(x,x+1)(2)`) has a call with no name of its own
-  and freezes, which only freezes more.
+  a call uses is not tracked: the first operand of each call can be found
+  only by replaying the operand stack, which needs the parameter count of
+  every fixed-arity built-in (PtgFunc), and the Ftab page gives those only
+  as grammars. Instead, a formula calls a user-defined function when it has
+  more 0x00FF calls than name tokens that resolve, by index, to a
+  workbook-level future-function name: `_xlfn.` or `_xlws.` prefix and the
+  `BrtName` fFutureFunction bit (bit 17). The premise is that such a name
+  appears only as the function of a call. Excel 16 holds to it even for the
+  spill operator: `=SUM(B3#)` is `_xlfn.ANCHORARRAY(B3)`, a PtgName, a
+  PtgRef, and PtgFuncVar 2 0x00FF. LET and LAMBDA parameters are `_xlpm.`
+  names, which Excel also flags fFutureFunction (`BrtName` flags 0x20019,
+  against 0x2000B for future functions), so the prefix is what leaves them
+  out. `=LET(x,1,MyFunc(x))` and `=SUM(B3#)+MyFunc(1)` in
+  `ExtractUserFunctions` both have two calls and one future-function name,
+  and freeze. A LAMBDA called in place (`LAMBDA(x,x+1)(2)`) has a call with
+  no name of its own and freezes, which only freezes more.
 
 A defined name whose definition calls such a function is kept, and every
 formula that uses it freezes, as with `INDIRECT`. These freezes feed the
@@ -484,10 +495,10 @@ log or "[Repaired]" caption, `HasVBProject` False, the macro assignments
 still on the shapes, the source values before and after `CalculateFull`, and
 re-saved cleanly. Excel rejects the synthetic project itself, so keep-mode
 outputs were not opened. The same held for `ExtractUserFunctions` in both
-formats: the four cells that call `MyFunc` or `OtherFunc` and the cell that
-reads `Gone` held their saved values, and `XLOOKUP`, `SUM`, `CONVERT`,
-`LET`, and the `Keep2` reference stayed formulas with the source values
-after `CalculateFull`.
+formats: the six cells that call `MyFunc` or `OtherFunc` (including the LET
+and spill cases) and the cell that reads `Gone` held their saved values, and
+`XLOOKUP`, `SUM`, `CONVERT`, `LET`, `SEQUENCE`, and the `Keep2` reference
+stayed formulas with the source values after `CalculateFull`.
 
 Settled by the `.xlsb` round trip: the `Xti` not-found value is `-1`, and
 Excel loads and re-saves a workbook with unused not-found entries without a

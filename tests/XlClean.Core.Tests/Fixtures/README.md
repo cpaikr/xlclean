@@ -54,10 +54,12 @@ records Excel writes, not records the tests construct.
   sheets `Keep`, `Gone`, and `Keep2`, saved from one Excel-built workbook.
   `Keep!A1:A10` hold `=MyFunc(1)`, `=1+MyFunc(2,3)`, `=UdfName` (a workbook
   name defined as `=MyFunc(5)`), `XLOOKUP`, `SUM`, `CONVERT`, and `LET`
-  calls, `=Gone!A1+1`, `=Keep2!A1*2`, and `=IFERROR(OtherFunc(1),7)`; `B1`
-  has three conditional formats, two of which call `MyFunc`, one through
-  `UdfName`. No function `MyFunc` or `OtherFunc` exists, so their cells cache
-  `#NAME?`, and Excel wrote no VBA project; tests add a synthetic one.
+  calls, `=Gone!A1+1`, `=Keep2!A1*2`, and `=IFERROR(OtherFunc(1),7)`;
+  `A11` is `=LET(x,1,MyFunc(x))` and `A12` `=SUM(B3#)+MyFunc(1)`, where `B3`
+  spills `=SEQUENCE(2)`. `B1` has three conditional formats, two of which
+  call `MyFunc`, one through `UdfName`. No function `MyFunc` or `OtherFunc`
+  exists, so their cells cache `#NAME?`, and Excel wrote no VBA project;
+  tests add a synthetic one.
 
 Before committing, `docProps/core.xml` was replaced (author fields and dates)
 and the save-folder record group (`BrtAbsPath15` in `workbook.bin`, or

@@ -1244,24 +1244,25 @@ public sealed class SheetExtractionEngineTests
     [DataRow("ExtractUserFunctions.xlsb")]
     public async Task UserFunctionCallsFreezeWhenTheProjectIsRemoved(string fixture)
     {
-        // Keep calls MyFunc directly (A1, A2), through UdfName (A3), and OtherFunc inside IFERROR
-        // (A10); A4 to A7 call XLOOKUP, SUM, CONVERT, and LET; A8 reads Gone; A9 reads Keep2. Two of
-        // B1's three conditional formats call MyFunc, one through UdfName.
+        // Keep calls MyFunc directly (A1, A2), through UdfName (A3), inside LET (A11), and beside a
+        // spill reference (A12), and OtherFunc inside IFERROR (A10); A4 to A7 call XLOOKUP, SUM,
+        // CONVERT, and LET; A8 reads Gone; A9 reads Keep2; B3 spills SEQUENCE. Two of B1's three
+        // conditional formats call MyFunc, one through UdfName.
         string input = UserFunctionWorkbook(fixture, withProject: true);
 
         SheetExtractionFileResult result = await ExtractSingle(input, "Keep", "Keep2");
 
         Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
-        Assert.AreEqual(5, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(7, result.Changes!.FrozenFormulas);
         Assert.AreEqual(0, result.Changes.RemovedDefinedNames);
         Assert.AreEqual(
             string.Join(
                 '\n',
-                SheetExtractionEngine.UserFunctionWarning(4),
+                SheetExtractionEngine.UserFunctionWarning(6),
                 SheetExtractionEngine.VbaProjectRemovedWarning(),
                 SheetExtractionEngine.UserFunctionLocationWarning(2)),
             string.Join('\n', result.Warnings));
-        Assert.AreEqual("A4,A5,A6,A7,A9", string.Join(",", FormulaCells(result.OutputPath!)));
+        Assert.AreEqual("A4,A5,A6,A7,A9," + SpillCells(fixture), string.Join(",", FormulaCells(result.OutputPath!)));
         Assert.Contains("UdfName", DefinedNameList(result.OutputPath!));
     }
 
@@ -1281,7 +1282,7 @@ public sealed class SheetExtractionEngineTests
         Assert.AreEqual(
             withProject ? SheetExtractionEngine.VbaProjectKeptWarning() : string.Empty,
             string.Join('\n', result.Warnings));
-        Assert.AreEqual("A1,A10,A2,A3,A4,A5,A6,A7,A9", string.Join(",", FormulaCells(result.OutputPath!)));
+        Assert.AreEqual("A1,A10,A11,A12,A2,A3,A4,A5,A6,A7,A9," + SpillCells(fixture), string.Join(",", FormulaCells(result.OutputPath!)));
     }
 
     [TestMethod]
@@ -1360,6 +1361,10 @@ public sealed class SheetExtractionEngineTests
                 .Where(cell => cell.Element(MainNamespace + "f") is not null)
                 .Select(cell => (string)cell.Attribute("r")!)
                 .Order(StringComparer.Ordinal)];
+
+    // B3 spills SEQUENCE into B4; .xlsb stores B4 as a formula cell that shares B3's array.
+    private static string SpillCells(string fixture) =>
+        fixture.EndsWith(".xlsb", StringComparison.Ordinal) ? "B3,B4" : "B3";
 
     private static string[] DefinedNameList(string path) =>
         path.EndsWith(".xlsb", StringComparison.Ordinal)

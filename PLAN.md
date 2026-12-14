@@ -272,7 +272,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
   links, several external workbooks in one file, totals-row formula removal in
   `.xlsb`, and real-world samples.
 - `extract` VBA removal (2026-12-14, branch `feat/extract-drop-vba`, not
-  released): 689 tests pass (Core 508, CLI 100, App 41, Update 40). No real
+  released): 693 tests pass (Core 512, CLI 100, App 41, Update 40). No real
   VBA project could be made on this machine: form controls and dialog sheets
   do not create one, ActiveX insertion is blocked, and the VBA object model
   is not trusted and was not scripted. The Excel round trip therefore used
@@ -288,8 +288,9 @@ files, without modifying source workbooks or overwriting earlier outputs.
   Freezing formulas that call functions of the removed project (owner
   decision, 2026-12-14) was checked the same way on the Excel-saved
   `ExtractUserFunctions` fixture: both default-mode outputs opened without
-  repair, frozen cells kept their saved values, and the kept `XLOOKUP`,
-  `SUM`, `CONVERT`, and `LET` formulas gave the source values after
+  repair, frozen cells kept their saved values (including `MyFunc` inside
+  LET and beside a spill reference), and the kept `XLOOKUP`, `SUM`,
+  `CONVERT`, `LET`, and `SEQUENCE` formulas gave the source values after
   `CalculateFull`. Excel 16 stores a call to an unknown function in `.xlsb`
   as a name token, the arguments, and PtgFuncVar 0x00FF. The real function
   values of a working project were not seen; the fixture's cached values are
