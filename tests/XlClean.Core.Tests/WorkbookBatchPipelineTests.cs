@@ -285,36 +285,26 @@ public sealed class WorkbookBatchPipelineTests
         string input = CreateWorkbook("Book.xlsx");
         string output = Path.Combine(testDirectory, "out");
         byte[] inputHash = Hash(input);
-        List<string> sources = [];
-        byte[]? afterFirst = null;
-        FakeOperation first = new()
-        {
-            OnVerify = file =>
-            {
-                sources.Add(file.SourcePath);
-                RenameSheet(file.Path, "Renamed");
-                afterFirst = Hash(file.Path);
-            },
-        };
-        FakeOperation second = new()
-        {
-            OnVerify = file =>
-            {
-                sources.Add(file.SourcePath);
-                CollectionAssert.AreEqual(afterFirst, Hash(file.SourcePath));
-            },
-        };
+        List<(string Source, byte[] SourceHash, string Staged, byte[] StagedHash)> verified = [];
 
-        WorkbookFileOutcome<Report> outcome = RunChain(output, input, first, second, second).Single();
+        WorkbookFileOutcome<Report> outcome = RunChain(output, input, Renaming("First"), Renaming("Second"), Renaming("Third")).Single();
 
         Assert.AreEqual(WorkbookFailureKind.None, outcome.FailureKind, outcome.ErrorMessage);
-        Assert.AreEqual(first.LastPath, second.LastPath);
-        Assert.AreEqual(input, sources[0]);
-        Assert.StartsWith(".xlclean-", Path.GetFileName(sources[1]));
-        Assert.AreNotEqual(second.LastPath, sources[1]);
-        Assert.AreNotEqual(sources[1], sources[2]);
+        Assert.AreEqual(1, verified.Select(step => step.Staged).Distinct().Count());
+        Assert.AreEqual(3, verified.Select(step => Convert.ToHexString(step.StagedHash)).Distinct().Count());
+        Assert.AreEqual(input, verified[0].Source);
+        CollectionAssert.AreEqual(verified[0].StagedHash, verified[1].SourceHash);
+        CollectionAssert.AreEqual(verified[1].StagedHash, verified[2].SourceHash);
+        Assert.StartsWith(".xlclean-", Path.GetFileName(verified[1].Source));
         Assert.AreEqual(outcome.OutputPath, Directory.GetFileSystemEntries(output).Single());
+        CollectionAssert.AreEqual(verified[2].StagedHash, Hash(outcome.OutputPath!));
         CollectionAssert.AreEqual(inputHash, Hash(input));
+
+        FakeOperation Renaming(string name) => new()
+        {
+            RenamesSheetTo = name,
+            OnVerify = file => verified.Add((file.SourcePath, Hash(file.SourcePath), file.Path, Hash(file.Path))),
+        };
     }
 
     [TestMethod]
@@ -484,6 +474,8 @@ public sealed class WorkbookBatchPipelineTests
 
         public bool ReportSheet { get; init; }
 
+        public string? RenamesSheetTo { get; init; }
+
         public string? LastInputPath { get; private set; }
 
         public int TransformCalls { get; private set; }
@@ -510,6 +502,11 @@ public sealed class WorkbookBatchPipelineTests
             if (TransformFailure(file.RequestedInputPath) is { } failure)
             {
                 throw failure;
+            }
+
+            if (RenamesSheetTo is { } name)
+            {
+                RenameSheet(file.Path, name);
             }
 
             if (Corrupt)
