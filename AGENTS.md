@@ -1,4 +1,4 @@
-# Claude Code guide
+# XlClean 작업 지침
 
 - 제품 동작과 사용법은 [README.md](README.md), 현재 상태와 제약은
   [PLAN.md](PLAN.md)를 먼저 확인한다.

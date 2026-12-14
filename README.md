@@ -637,12 +637,16 @@ AI 에이전트용 스킬 원본은 [`skills/xlclean`](skills/xlclean/SKILL.md)�
 npx skills add cpaikr/xlclean --skill xlclean
 ```
 
+수동 설치 예시는 Codex 기준입니다. Claude Code에서는 두 명령의
+`.agents\skills`를 `.claude\skills`로 바꿉니다.
+
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
 Copy-Item -Recurse .\skills\xlclean "$HOME\.agents\skills\"
 ```
 
-스킬은 명시적으로 호출할 때만 동작하도록 설정되어 있습니다. 실행 파일은 위
+스킬은 직접 호출할 때만 동작합니다. Codex에서는 `$xlclean`, Claude Code에서는
+`/xlclean`을 사용합니다. 실행 파일은 위
 절차로 따로 설치합니다. 실행 파일이 없으면 스킬이 에이전트에게 같은 설치
 절차를 따르게 합니다. 3.x의 `excel-formula-remover` 스킬을 설치했다면 지우고
 `xlclean`을 설치하세요.
