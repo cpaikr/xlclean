@@ -404,6 +404,7 @@ public sealed class SheetExtractionRangeTests
     [DataRow("legacyDrawingHF", "Picture1", "", false, "not placed on its cells", DisplayName = "unnamed shape in the header drawing")]
     [DataRow("legacyDrawingHF", "CH", "<x:ClientData ObjectType=\"Button\"><x:Anchor>0, 0, 0, 0, 2, 0, 3, 0</x:Anchor></x:ClientData>", false, "control at A1:C4", DisplayName = "control outside in the header drawing")]
     [DataRow("legacyDrawing", "CH", "", false, "not placed on its cells", DisplayName = "header-named shape in the cell drawing")]
+    [DataRow("legacyDrawing r:id=\"rIdVml\"/><legacyDrawingHF", "CH", "", false, "not placed on its cells", DisplayName = "one drawing named as both")]
     public async Task OnlyTheHeaderAndFooterDrawingMayHoldUnplacedPictures(string element, string shapeId, string clientData, bool succeeds, string messagePart)
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");

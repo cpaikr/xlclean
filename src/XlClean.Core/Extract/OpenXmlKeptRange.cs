@@ -627,11 +627,13 @@ internal static class OpenXmlKeptRange
         }
     }
 
-    // The relationship ids the worksheet's legacyDrawingHF elements name. That legacy drawing holds
-    // the header and footer pictures, which are placed on the printed page, not on cells.
+    // The relationship ids the worksheet's legacyDrawingHF elements name and no legacyDrawing
+    // element shares. That legacy drawing holds the header and footer pictures, which are placed
+    // on the printed page, not on cells.
     private static HashSet<string> HeaderFooterDrawingIds(PackagePart sheetPart)
     {
         HashSet<string> ids = new(StringComparer.Ordinal);
+        HashSet<string> cellDrawings = new(StringComparer.Ordinal);
         using Stream stream = sheetPart.GetStream(FileMode.Open, FileAccess.Read);
         using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
         reader.MoveToContent();
@@ -646,11 +648,11 @@ internal static class OpenXmlKeptRange
             {
                 reader.Read();
             }
-            else if (reader.LocalName == "legacyDrawingHF" && reader.NamespaceURI == Main.NamespaceName)
+            else if (reader.LocalName is "legacyDrawingHF" or "legacyDrawing" && reader.NamespaceURI == Main.NamespaceName)
             {
                 if (reader.GetAttribute("id", RelationshipNamespace) is { Length: > 0 } id)
                 {
-                    ids.Add(id);
+                    (reader.LocalName == "legacyDrawing" ? cellDrawings : ids).Add(id);
                 }
 
                 reader.Skip();
@@ -661,6 +663,7 @@ internal static class OpenXmlKeptRange
             }
         }
 
+        ids.ExceptWith(cellDrawings);
         return ids;
     }
 
