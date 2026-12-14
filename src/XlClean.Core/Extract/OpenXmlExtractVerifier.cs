@@ -18,8 +18,9 @@ using XlClean.Core.Styles;
 /// extended properties is byte-identical, with the same relationships. From the source side,
 /// every relationship and part survives unless <see cref="ExtractPackageComparison"/> lists it as
 /// removable, and every source defined name survives unless it is local to a removed sheet or
-/// tainted. Every kept pivot table's cache id is in the workbook's cache list, pointing at the
-/// cache the table uses and the source listed for that id.
+/// tainted. The VBA project is gone by default and byte-identical when it was to be kept
+/// (<see cref="ExtractVbaProject.Verify"/>). Every kept pivot table's cache id is in the
+/// workbook's cache list, pointing at the cache the table uses and the source listed for that id.
 /// </para>
 /// <para>
 /// Cells: each kept worksheet is streamed beside its source. Every cell is identical, or was a
@@ -34,7 +35,8 @@ using XlClean.Core.Styles;
 /// References: the output is re-read on its own. Every formula-bearing location reads only sheets
 /// the output has and no other workbook, every 3-D span covers only kept sheets in the source
 /// order, every name it uses is a source name with the same text, no identifier names a table
-/// that was removed, and no kept cell formula calls INDIRECT.
+/// that was removed, and no kept cell formula calls INDIRECT, or, when the VBA project was removed,
+/// a function Excel does not define.
 /// </para>
 /// <para>
 /// The reference check shares <see cref="OpenXmlFormulaScanner"/> with the transform, so a scanner
@@ -47,7 +49,13 @@ internal static class OpenXmlExtractVerifier
 
     private static readonly XNamespace Main = OpenXmlExtractWorkbook.Main;
 
-    public static void Verify(string sourcePath, string outputPath, IReadOnlyList<string> sheetNames, CancellationToken cancellationToken)
+    /// <returns>Whether the source had a VBA project that the output no longer has.</returns>
+    public static bool Verify(
+        string sourcePath,
+        string outputPath,
+        IReadOnlyList<string> sheetNames,
+        bool keepVbaProject,
+        CancellationToken cancellationToken)
     {
         using Package source = Package.Open(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using Package output = Package.Open(outputPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -83,10 +91,12 @@ internal static class OpenXmlExtractVerifier
                 sourceBook.WorkbookPart,
                 removedSource.Select(sheet => sheet.RelationshipId),
                 keptSource.Select(sheet => sheet.Part!),
-                OpenXmlFormulaLocations.HasWorkbookSource));
+                OpenXmlFormulaLocations.HasWorkbookSource,
+                keepVbaProject));
+        bool removedVbaProject = ExtractVbaProject.Verify(sourceBook.WorkbookPart, output, keepVbaProject);
 
         ExtractTaintModel sourceModel = sourceBook.CreateModel([]);
-        ExtractTaintModel outputModel = outputBook.CreateModel([]);
+        ExtractTaintModel outputModel = outputBook.CreateModel([], userFunctionsRemoved: removedVbaProject);
         ReferenceChecker references = new(sourceBook, outputBook, sourceModel, outputModel, outputBook.CreateModel([], spillAnchorsFrozen: true));
         CellFindings findings = new();
 
@@ -162,6 +172,7 @@ internal static class OpenXmlExtractVerifier
         CheckNoExternalLinks(output, outputBook);
         CheckViews(outputBook);
         CheckPivotCaches(sourceBook, outputBook);
+        return removedVbaProject;
     }
 
     private static void CompareSheetLists(OpenXmlExtractWorkbook source, OpenXmlExtractWorkbook output, OpenXmlSheet[] kept)
@@ -667,6 +678,12 @@ internal static class OpenXmlExtractVerifier
             if (isCellFormula && taint.CallsIndirect)
             {
                 throw new ExtractVerificationException($"The {where} calls INDIRECT but was kept: '{text}'.");
+            }
+
+            if (isCellFormula && taint.CallsUserFunction)
+            {
+                throw new ExtractVerificationException(
+                    $"The {where} calls a function of the removed VBA project but was kept: '{text}'.");
             }
 
             // Directly or through a defined name.

@@ -2,12 +2,14 @@ namespace XlClean.Core.Tests;
 
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Xml.Linq;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XlClean.Core.Extract;
 using static XlClean.Core.Tests.ExtractTestWorkbook;
+using Package = System.IO.Packaging.Package;
 
 [TestClass]
 public sealed class SheetExtractionEngineTests
@@ -15,6 +17,8 @@ public sealed class SheetExtractionEngineTests
     private const string DrawingRelationship = RelationshipNamespace + "/drawing";
     private const string ChartRelationship = RelationshipNamespace + "/chart";
     private const string DrawingContentType = "application/vnd.openxmlformats-officedocument.drawing+xml";
+    private const string VmlRelationship = RelationshipNamespace + "/vmlDrawing";
+    private const string VmlContentType = "application/vnd.openxmlformats-officedocument.vmlDrawing";
     private const string ChartContentType = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
     private const string Xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
     private const string Chart = "http://schemas.openxmlformats.org/drawingml/2006/chart";
@@ -68,6 +72,7 @@ public sealed class SheetExtractionEngineTests
         Assert.AreEqual("Summary,Notes", string.Join(',', changes.KeptSheets));
         Assert.AreEqual("Data", string.Join(',', changes.RemovedSheets));
         Assert.AreEqual(1, changes.FrozenFormulas);
+        Assert.IsFalse(changes.RemovedVbaProject);
         Assert.IsEmpty(result.Warnings);
         CollectionAssert.AreEqual(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(input)));
 
@@ -791,7 +796,7 @@ public sealed class SheetExtractionEngineTests
     }
 
     [TestMethod]
-    public async Task ReportsIndirectHyperlinkMacroAndManualCalculationWarnings()
+    public async Task ReportsIndirectHyperlinkVbaAndManualCalculationWarnings()
     {
         string input = Path.Combine(testDirectory, "Warnings.xlsm");
         new ExtractTestWorkbook()
@@ -814,9 +819,9 @@ public sealed class SheetExtractionEngineTests
                 CachedFormulaValue.ManualCalculationWarning,
                 "2 formulas were replaced by their saved values because they call INDIRECT, whose target cannot be checked.",
                 "1 hyperlinks point to removed sheets and no longer lead anywhere.",
-                "The workbook has a VBA project, which was kept unchanged; macros that refer to removed sheets will fail."),
+                "The VBA project was removed; pass --keep-vba to keep it."),
             string.Join('\n', result.Warnings));
-        Assert.IsTrue(PartExists(result.OutputPath!, "/xl/vbaProject.bin"));
+        Assert.IsFalse(PartExists(result.OutputPath!, VbaProjectUri));
         StringAssert.Contains(ReadPart(result.OutputPath!, WorksheetUri(0)), "location=\"'Gone'!A1\"");
     }
 
@@ -1064,15 +1069,345 @@ public sealed class SheetExtractionEngineTests
         StringAssert.EndsWith(output, "</workbook><!-- after -->");
     }
 
+    [TestMethod]
+    [DataRow(new[] { "Keep" }, DisplayName = "a sheet removed")]
+    [DataRow(new[] { "Keep", "Gone" }, DisplayName = "every sheet kept")]
+    public async Task VbaProjectAndItsSignaturesAreRemovedByDefault(string[] sheets)
+    {
+        string input = Path.Combine(testDirectory, "Macro.xlsm");
+        MacroWorkbook().Save(input);
+        AddSignatures(input);
+        string workbookContentType = ContentType(input, WorkbookUri);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, sheets);
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(Path.Combine(outputDirectory, "Macro_시트추출.xlsm"), result.OutputPath);
+        Assert.IsTrue(result.Changes!.RemovedVbaProject);
+        Assert.AreEqual("The VBA project was removed; pass --keep-vba to keep it.", string.Join('\n', result.Warnings));
+        string output = result.OutputPath!;
+        Assert.AreEqual(workbookContentType, ContentType(output, WorkbookUri));
+        foreach (string uri in ProjectParts)
+        {
+            Assert.IsFalse(PartExists(output, uri), uri);
+        }
+
+        Assert.DoesNotContain("vbaProject", ReadPart(output, "/xl/_rels/workbook.xml.rels"));
+        Assert.Contains("codeName=\"ThisWorkbook\"", ReadPart(output, WorkbookUri));
+    }
+
+    [TestMethod]
+    public async Task KeepVbaKeepsTheProjectByteForByte()
+    {
+        string input = Path.Combine(testDirectory, "Macro.xlsm");
+        MacroWorkbook().Save(input);
+        AddSignatures(input);
+
+        SheetExtractionFileResult removingSheets = await ExtractSingle(input, keepVbaProject: true, "Keep");
+        SheetExtractionFileResult keepingSheets = await ExtractSingle(input, keepVbaProject: true, "Keep", "Gone");
+
+        Assert.AreEqual(WorkbookFailureKind.None, removingSheets.FailureKind, removingSheets.ErrorMessage);
+        Assert.IsFalse(removingSheets.Changes!.RemovedVbaProject);
+        Assert.AreEqual(
+            "The VBA project was kept unchanged and its code was not checked; macros that refer to removed sheets will fail.",
+            string.Join('\n', removingSheets.Warnings));
+        foreach (string uri in ProjectParts)
+        {
+            CollectionAssert.AreEqual(PartBytes(input, uri), PartBytes(removingSheets.OutputPath!, uri), uri);
+        }
+
+        Assert.AreEqual(WorkbookFailureKind.None, keepingSheets.FailureKind, keepingSheets.ErrorMessage);
+        Assert.IsFalse(keepingSheets.Changes!.RemovedVbaProject);
+        Assert.IsEmpty(keepingSheets.Warnings);
+    }
+
+    [TestMethod]
+    public async Task MacroCallersOnKeptSheetsAreCountedWhenTheProjectIsRemoved()
+    {
+        string input = Path.Combine(testDirectory, "Callers.xlsm");
+        string drawing =
+            $$"""<xdr:wsDr xmlns:xdr="{{Xdr}}" xmlns:mc="{{Mc}}" xmlns:a14="{{A14}}">""" +
+            """<xdr:twoCellAnchor><xdr:sp macro="ShapeMacro" textlink=""/></xdr:twoCellAnchor>""" +
+            """<xdr:twoCellAnchor><xdr:pic macro="[0]!PictureMacro"/></xdr:twoCellAnchor>""" +
+            """<xdr:twoCellAnchor><xdr:sp macro="" textlink=""/></xdr:twoCellAnchor>""" +
+            """<mc:AlternateContent><mc:Choice Requires="a14"><xdr:twoCellAnchor><xdr:sp macro="Twice"/></xdr:twoCellAnchor></mc:Choice>""" +
+            """<mc:Fallback><xdr:twoCellAnchor><xdr:sp macro="Twice"/></xdr:twoCellAnchor></mc:Fallback></mc:AlternateContent></xdr:wsDr>""";
+        const string Vml =
+            """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">""" +
+            """<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Button"><x:FmlaMacro>FormButtonMacro</x:FmlaMacro></x:ClientData></v:shape>""" +
+            """<v:shape id="_x0000_s1026"><x:ClientData ObjectType="Checkbox"/></v:shape></xml>""";
+
+        // Legacy VML that is not well-formed XML, as Excel sometimes writes it.
+        const string LooseVml =
+            """<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape><div>a<br></div>""" +
+            """<x:ClientData ObjectType="Button"><x:FmlaMacro>Loose</x:FmlaMacro></x:ClientData></v:shape>""" +
+            """<v:shape><x:ClientData ObjectType="Button"><x:FmlaMacro></x:FmlaMacro></x:ClientData></v:shape></xml>""";
+        MacroWorkbook()
+            .Sheet(
+                "Keep2",
+                string.Empty,
+                """<legacyDrawing r:id="rIdVml"/><controls><control shapeId="1025" r:id="rIdCtrl" name="Button 1"><controlPr macro="FormButtonMacro"/></control></controls>""")
+            .Sheet("Keep3", string.Empty, """<legacyDrawing r:id="rIdVml"/>""")
+            .SheetPart("Keep", DrawingRelationship, DrawingContentType, "/xl/drawings/drawing1.xml", drawing, "rIdDrawing")
+            .SheetPart(
+                "Keep",
+                RelationshipNamespace + "/control",
+                "application/vnd.ms-office.activeX+xml",
+                "/xl/activeX/activeX1.xml",
+                """<ax:ocx xmlns:ax="http://schemas.microsoft.com/office/2006/activeX" ax:classid="{D7053240-CE69-11CD-A777-00DD01143C57}"/>""",
+                "rIdActiveX")
+            .SheetPart("Keep2", VmlRelationship, VmlContentType, "/xl/drawings/vmlDrawing1.vml", Vml, "rIdVml")
+            .SheetPart(
+                "Keep2",
+                RelationshipNamespace + "/ctrlProp",
+                "application/vnd.ms-excel.controlproperties+xml",
+                "/xl/ctrlProps/ctrlProp1.xml",
+                $"""<formControlPr xmlns="{X14}" objectType="Button" lockText="1"/>""",
+                "rIdCtrl")
+            .SheetPart("Keep3", VmlRelationship, VmlContentType, "/xl/drawings/vmlDrawing2.vml", LooseVml, "rIdVml")
+            .SheetPart(
+                "Gone",
+                DrawingRelationship,
+                DrawingContentType,
+                "/xl/drawings/drawing2.xml",
+                $"""<xdr:wsDr xmlns:xdr="{Xdr}"><xdr:twoCellAnchor><xdr:sp macro="GoneMacro"/></xdr:twoCellAnchor></xdr:wsDr>""",
+                "rIdDrawing")
+            .Save(input);
+        AddPackagePart(
+            input,
+            "/customUI/customUI14.xml",
+            "application/xml",
+            "http://schemas.microsoft.com/office/2007/relationships/ui/extensibility",
+            Encoding.UTF8.GetBytes("""<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"><ribbon><tabs><tab id="t" label="T"><group id="g" label="G"><button id="b" label="Run" onAction="RunIt"/></group></tab></tabs></ribbon></customUI>"""));
+
+        SheetExtractionFileResult removed = await ExtractSingle(input, "Keep", "Keep2", "Keep3");
+        SheetExtractionFileResult kept = await ExtractSingle(input, keepVbaProject: true, "Keep", "Keep2", "Keep3");
+
+        // ShapeMacro, PictureMacro, Twice once, the ActiveX control, FormButtonMacro once, Loose.
+        Assert.AreEqual(WorkbookFailureKind.None, removed.FailureKind, removed.ErrorMessage);
+        Assert.AreEqual(
+            string.Join(
+                '\n',
+                "The VBA project was removed; pass --keep-vba to keep it.",
+                "6 shapes or controls on the kept sheets no longer run their macros, which were in the removed VBA project.",
+                "The workbook's custom ribbon was kept, but its buttons that call macros no longer work without the removed VBA project."),
+            string.Join('\n', removed.Warnings));
+        Assert.IsTrue(PartExists(removed.OutputPath!, "/customUI/customUI14.xml"));
+        Assert.IsTrue(PartExists(removed.OutputPath!, "/xl/activeX/activeX1.xml"));
+        Assert.Contains("macro=\"ShapeMacro\"", ReadPart(removed.OutputPath!, "/xl/drawings/drawing1.xml"));
+        Assert.AreEqual(WorkbookFailureKind.None, kept.FailureKind, kept.ErrorMessage);
+        Assert.AreEqual(
+            "The VBA project was kept unchanged and its code was not checked; macros that refer to removed sheets will fail.",
+            string.Join('\n', kept.Warnings));
+    }
+
+    [TestMethod]
+    [DataRow("""<button id="b" label="Bold" imageMso="Bold"/>""", false, DisplayName = "built-in controls only")]
+    [DataRow("""<button id="b" label="Run" getEnabled="IsEnabled"/>""", true, DisplayName = "a get callback")]
+    public void CustomUiCountsOnlyWhenItNamesACallback(string control, bool expected)
+    {
+        string input = Path.Combine(testDirectory, "Ribbon.xlsm");
+        MacroWorkbook().Save(input);
+        AddPackagePart(
+            input,
+            "/customUI/customUI.xml",
+            "application/xml",
+            "http://schemas.microsoft.com/office/2006/relationships/ui/extensibility",
+            Encoding.UTF8.GetBytes($"""<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui" onLoad=""><ribbon><tabs><tab idMso="TabHome"><group id="g" label="G">{control}</group></tab></tabs></ribbon></customUI>"""));
+        using Package package = Package.Open(input, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.AreEqual(expected, ExtractVbaProject.HasCustomUiCallbacks(package));
+    }
+
+    [TestMethod]
+    [DataRow("ExtractMacroCallers.xlsm")]
+    [DataRow("ExtractMacroCallers.xlsb")]
+    public async Task ExcelSavedMacroCallersCountOnceEach(string fixture)
+    {
+        // Keep has a form button and a rectangle with macros, a plain rectangle, and a check box;
+        // Gone has a rectangle with a macro. Excel writes no project for these, so one is added.
+        string input = XlsbTestFiles.Copy(fixture, testDirectory);
+        string workbookUri = fixture.EndsWith(".xlsb", StringComparison.Ordinal) ? XlsbTestFiles.WorkbookUri : WorkbookUri;
+        XlsbTestFiles.AddPart(input, VbaProjectUri, "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, workbookUri, [0xD0, 0xCF]);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep", "Keep2");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.IsTrue(result.Changes!.RemovedVbaProject);
+        Assert.AreEqual(
+            string.Join('\n', SheetExtractionEngine.VbaProjectRemovedWarning(), SheetExtractionEngine.MacroCallerWarning(2)),
+            string.Join('\n', result.Warnings));
+    }
+
+    [TestMethod]
+    [DataRow("ExtractUserFunctions.xlsm")]
+    [DataRow("ExtractUserFunctions.xlsb")]
+    public async Task UserFunctionCallsFreezeWhenTheProjectIsRemoved(string fixture)
+    {
+        // Keep calls MyFunc directly (A1, A2), through UdfName (A3), inside LET (A11), and beside a
+        // spill reference (A12), and OtherFunc inside IFERROR (A10); A4 to A7 call XLOOKUP, SUM,
+        // CONVERT, and LET; A8 reads Gone; A9 reads Keep2; B3 spills SEQUENCE. Two of B1's three
+        // conditional formats call MyFunc, one through UdfName.
+        string input = UserFunctionWorkbook(fixture, withProject: true);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep", "Keep2");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(7, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(0, result.Changes.RemovedDefinedNames);
+        Assert.AreEqual(
+            string.Join(
+                '\n',
+                SheetExtractionEngine.UserFunctionWarning(6),
+                SheetExtractionEngine.VbaProjectRemovedWarning(),
+                SheetExtractionEngine.UserFunctionLocationWarning(2)),
+            string.Join('\n', result.Warnings));
+        Assert.AreEqual("A4,A5,A6,A7,A9," + SpillCells(fixture), string.Join(",", FormulaCells(result.OutputPath!)));
+        Assert.Contains("UdfName", DefinedNameList(result.OutputPath!));
+    }
+
+    [TestMethod]
+    [DataRow("ExtractUserFunctions.xlsm", true)]
+    [DataRow("ExtractUserFunctions.xlsb", true)]
+    [DataRow("ExtractUserFunctions.xlsm", false)]
+    [DataRow("ExtractUserFunctions.xlsb", false)]
+    public async Task UserFunctionCallsStayWithKeepVbaOrWithoutAProject(string fixture, bool withProject)
+    {
+        string input = UserFunctionWorkbook(fixture, withProject);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, keepVbaProject: withProject, "Keep", "Keep2");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(
+            withProject ? SheetExtractionEngine.VbaProjectKeptWarning() : string.Empty,
+            string.Join('\n', result.Warnings));
+        Assert.AreEqual("A1,A10,A11,A12,A2,A3,A4,A5,A6,A7,A9," + SpillCells(fixture), string.Join(",", FormulaCells(result.OutputPath!)));
+    }
+
+    [TestMethod]
+    public async Task UserFunctionFreezeAlsoFreezesTheDataTable()
+    {
+        string input = Path.Combine(testDirectory, "UserFunctionDataTable.xlsm");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Keep",
+                """<row r="1"><c r="A1"><f>_xludf.Old(B1)</f><v>5</v></c><c r="B1"><v>2</v></c></row>""" +
+                """<row r="2"><c r="B2"><v>1</v></c><c r="C2"><f t="dataTable" ref="C2:C3" dt2D="0" dtr="0" r1="B1"/><v>5</v></c></row>""" +
+                """<row r="3"><c r="B3"><v>2</v></c><c r="C3"><v>5</v></c></row>""")
+            .Macros()
+            .Save(input);
+
+        SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+
+        Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        Assert.AreEqual(2, result.Changes!.FrozenFormulas);
+        Assert.AreEqual(SheetExtractionEngine.UserFunctionWarning(1), result.Warnings[0]);
+        XElement sheet = Root(result.OutputPath!, WorksheetUri(0));
+        Assert.IsNull(Cell(sheet, "C2").Element(MainNamespace + "f"));
+    }
+
+    [TestMethod]
+    public async Task UserFunctionCallWithoutASavedValueFailsTheFile()
+    {
+        string input = Path.Combine(testDirectory, "UserFunctionNoValue.xlsm");
+        new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>MyFunc(1)</f></c></row>""")
+            .Macros()
+            .Save(input);
+
+        await AssertFailsWithoutOutput(input, WorkbookFailureKind.MissingCachedValue, "A1", "Keep");
+    }
+
+    [TestMethod]
+    public void UnreadableCustomUiCountsAsCallingMacros()
+    {
+        string input = Path.Combine(testDirectory, "Ribbon.xlsm");
+        MacroWorkbook().Save(input);
+        AddPackagePart(
+            input,
+            "/customUI/customUI14.xml",
+            "application/xml",
+            "http://schemas.microsoft.com/office/2007/relationships/ui/extensibility",
+            Encoding.UTF8.GetBytes("""<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui"><ribbon>"""));
+        using Package package = Package.Open(input, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.IsTrue(ExtractVbaProject.HasCustomUiCallbacks(package));
+    }
+
+    // Keep and Gone, with a VBA project and the code name Excel writes when a project exists.
+    // The Excel-saved user-function fixture, with a synthetic VBA project when asked.
+    private string UserFunctionWorkbook(string fixture, bool withProject)
+    {
+        string input = XlsbTestFiles.Copy(fixture, testDirectory);
+        if (withProject)
+        {
+            string workbookUri = fixture.EndsWith(".xlsb", StringComparison.Ordinal) ? XlsbTestFiles.WorkbookUri : WorkbookUri;
+            XlsbTestFiles.AddPart(input, VbaProjectUri, "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, workbookUri, [0xD0, 0xCF]);
+        }
+
+        return input;
+    }
+
+    // The cells of the first sheet that still hold a formula, in ordinal order.
+    private static string[] FormulaCells(string path) =>
+        path.EndsWith(".xlsb", StringComparison.Ordinal)
+            ? [.. XlsbTestFiles.Cells(path, XlsbTestFiles.SheetNames(path)[0])
+                .Where(cell => cell.Value.Type is >= 8 and <= 11)
+                .Select(cell => cell.Key)
+                .Order(StringComparer.Ordinal)]
+            : [.. Root(path, WorksheetUri(0))
+                .Descendants(MainNamespace + "c")
+                .Where(cell => cell.Element(MainNamespace + "f") is not null)
+                .Select(cell => (string)cell.Attribute("r")!)
+                .Order(StringComparer.Ordinal)];
+
+    // B3 spills SEQUENCE into B4; .xlsb stores B4 as a formula cell that shares B3's array.
+    private static string SpillCells(string fixture) =>
+        fixture.EndsWith(".xlsb", StringComparison.Ordinal) ? "B3,B4" : "B3";
+
+    private static string[] DefinedNameList(string path) =>
+        path.EndsWith(".xlsb", StringComparison.Ordinal)
+            ? XlsbTestFiles.DefinedNames(path)
+            : [.. Root(path, WorkbookUri).Descendants(MainNamespace + "definedName").Select(name => (string)name.Attribute("name")!)];
+
+    private static ExtractTestWorkbook MacroWorkbook() =>
+        new ExtractTestWorkbook()
+            .WorkbookXml(before: """<workbookPr codeName="ThisWorkbook"/>""")
+            .Sheet("Keep", """<row r="1"><c r="A1"><f>Gone!A1</f><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Macros();
+
+    private static string ContentType(string path, string uri)
+    {
+        using Package package = Package.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return package.GetPart(new Uri(uri, UriKind.Relative)).ContentType;
+    }
+
+    private static byte[] PartBytes(string path, string uri)
+    {
+        using Package package = Package.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using Stream stream = package.GetPart(new Uri(uri, UriKind.Relative)).GetStream(FileMode.Open, FileAccess.Read);
+        using MemoryStream copy = new();
+        stream.CopyTo(copy);
+        return copy.ToArray();
+    }
+
     private static XElement Root(string path, string uri) => XDocument.Parse(ReadPart(path, uri)).Root!;
 
     private static XElement Cell(XElement worksheet, string reference) =>
         worksheet.Descendants(MainNamespace + "c").Single(cell => (string?)cell.Attribute("r") == reference);
 
-    private async Task<SheetExtractionFileResult> ExtractSingle(string input, params string[] sheets)
+    private Task<SheetExtractionFileResult> ExtractSingle(string input, params string[] sheets) =>
+        ExtractSingle(input, keepVbaProject: false, sheets);
+
+    private async Task<SheetExtractionFileResult> ExtractSingle(string input, bool keepVbaProject, params string[] sheets)
     {
         SheetExtractionBatchResult batch = await SheetExtractionEngine.ExtractAsync(
-            new SheetExtractionRequest([input], outputDirectory, sheets));
+            new SheetExtractionRequest([input], keepVbaProject ? Path.Combine(outputDirectory, "kept") : outputDirectory, sheets)
+            {
+                KeepVbaProject = keepVbaProject,
+            });
         return batch.Files.Single();
     }
 

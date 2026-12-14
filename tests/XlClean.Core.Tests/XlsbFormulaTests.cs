@@ -133,6 +133,16 @@ public sealed class XlsbFormulaTests
         Assert.AreEqual(sheetDependent, XlsbTokens.Walk(Hex("1E0100 " + call)).CallsSheetDependentFunction);
 
     [TestMethod]
+    [DataRow("23 05000000 1E0100 42 02 FF00", 1, DisplayName = "=MyFunc(1) as Excel 16 writes it")]
+    [DataRow("1E0100 23 05000000 1E0200 1E0300 42 03 FF00 03", 1, DisplayName = "=1+MyFunc(2,3)")]
+    [DataRow("23 02000000 23 05000000 1E0100 43 05000000 1E0100 03 42 04 FF00", 1, DisplayName = "=LET(x,1,x+1)")]
+    [DataRow("21 FF00", 1, DisplayName = "PtgFunc 0x00FF, malformed, still counts")]
+    [DataRow("1E0100 41 0700", 0, DisplayName = "PtgFunc MAX")]
+    [DataRow("1E0100 22 01 0800", 0, DisplayName = "PtgFuncVar IF")]
+    public void CallsByNameAreCounted(string rgce, int calls) =>
+        Assert.AreEqual(calls, XlsbTokens.Walk(Hex(rgce)).NameCalls);
+
+    [TestMethod]
     public void FormulaContainersAreReadInBothOrders()
     {
         Biff12Record cell = new(1, Hex("FF 03000000 1E0100 02000000 AAAA"));
@@ -261,6 +271,64 @@ public sealed class XlsbFormulaTests
                 Assert.IsTrue(model.Classify(workbook.References(Tokens(summary["A15"])), 1).CallsIndirect);
                 Assert.IsTrue(workbook.References(XlsbTokens.Walk(Hex("3A 6300 000000000000"))).IsUnreadable);
                 Assert.IsTrue(workbook.References(XlsbTokens.Walk(Hex("23 63000000"))).IsUnreadable);
+                return 0;
+            });
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void UserFunctionCallsResolveThroughTheirNames()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "XlClean.Tests", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Copy("ExtractUserFunctions.xlsb", directory);
+            Dictionary<string, Biff12Record> keep = Cells(path, "Keep");
+            Workbook(path, workbook =>
+            {
+                ExtractTaintModel removed = workbook.CreateModel([], userFunctionsRemoved: true);
+                ExtractTaintModel kept = workbook.CreateModel([]);
+                string[] calling = [.. keep
+                    .Where(cell => cell.Value.Type is >= 8 and <= 11)
+                    .Where(cell => removed.Classify(workbook.References(Tokens(cell.Value)), 0).CallsUserFunction)
+                    .Select(cell => cell.Key)
+                    .Order(StringComparer.Ordinal)];
+
+                // MyFunc (A1, A2), UdfName's MyFunc (A3), MyFunc inside LET (A11, whose parameter
+                // is an _xlpm. name) and beside a spill reference (A12, whose _xlfn.ANCHORARRAY is
+                // a call of its own), and OtherFunc (A10); not XLOOKUP, SUM, CONVERT, LET, SEQUENCE,
+                // or the plain references.
+                Assert.AreEqual("A1,A10,A11,A12,A2,A3", string.Join(",", calling));
+                Assert.IsFalse(keep.Values
+                    .Where(cell => cell.Type is >= 8 and <= 11 && Tokens(cell).SharedRow is null)
+                    .Any(cell => kept.Classify(workbook.References(Tokens(cell)), 0).Freezes));
+
+                // Each call needs a future-function name of its own: one name for two calls fails closed.
+                int xlookup = 1 + workbook.Names.ToList().FindIndex(name => name.Info.Name == "_xlfn.XLOOKUP");
+                byte[] twoCalls = Hex($"23 {xlookup:X2}000000 1E0100 42 02 FF00 1E0100 42 02 FF00");
+                Assert.IsTrue(workbook.References(XlsbTokens.Walk(twoCalls)).CallsUserFunction);
+                return 0;
+            });
+
+            // A name with the _xlfn. prefix but without fFutureFunction (BrtName bit 17) is not a
+            // future function, so =LET(x,1,x+1) then calls a function Excel does not define.
+            Edit(path, WorkbookUri, records =>
+            {
+                foreach (Biff12Record record in records.Where(record => record.Type == 39 && XlsbExtractWorkbook.ReadName(record, 0).Name == "_xlfn.LET"))
+                {
+                    record.Data[2] &= 0xFD;
+                }
+
+                return records;
+            });
+            Workbook(path, workbook =>
+            {
+                Assert.IsTrue(workbook.References(Tokens(keep["A7"])).CallsUserFunction);
                 return 0;
             });
         }

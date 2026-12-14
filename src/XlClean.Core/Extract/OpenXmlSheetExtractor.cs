@@ -49,6 +49,7 @@ internal static class OpenXmlSheetExtractor
     public static SheetExtractionEngine.SheetExtractionReport Transform(
         WorkbookFile file,
         IReadOnlyList<string> sheetNames,
+        bool keepVbaProject,
         CancellationToken cancellationToken)
     {
         using Package package = Package.Open(file.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -58,7 +59,10 @@ internal static class OpenXmlSheetExtractor
 
         SheetSelection selection = SheetSelection.Choose([.. workbook.Sheets.Select(sheet => sheet.Info)], sheetNames);
         HashSet<int> kept = [.. selection.Kept];
-        ExtractTaintModel model = workbook.CreateModel(selection.Removed);
+
+        // Without the project, a call to a function it may define shows #NAME? after recalculation.
+        bool userFunctionsRemoved = !keepVbaProject && ExtractVbaProject.ProjectRelationships(workbook.WorkbookPart).Any();
+        ExtractTaintModel model = workbook.CreateModel(selection.Removed, userFunctionsRemoved: userFunctionsRemoved);
 
         PackagePart? sharedStrings = OpenXmlStyleReader
             .GetRelatedParts(workbook.WorkbookPart, OpenXmlExtractWorkbook.SharedStringsRelationship)
@@ -70,13 +74,13 @@ internal static class OpenXmlSheetExtractor
         // A frozen dynamic-array anchor no longer spills, so every spill reference freezes too.
         if (plans.Values.Any(plan => plan.FreezesArrayAnchor))
         {
-            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true);
+            model = workbook.CreateModel(selection.Removed, spillAnchorsFrozen: true, userFunctionsRemoved);
             usedStrings.Clear();
             stringReferences = 0;
             plans = ReadSheets(workbook, selection, model, usedStrings, ref stringReferences, cancellationToken);
         }
 
-        (int hyperlinksToRemovedSheets, int indirectLocations) =
+        (int hyperlinksToRemovedSheets, int indirectLocations, int userFunctionLocations) =
             CheckLocations(package, workbook, model, selection, cancellationToken, out IReadOnlySet<Uri> usedPivotCaches);
 
         TableRewrite[] tableRewrites = [.. workbook.Tables
@@ -97,12 +101,13 @@ internal static class OpenXmlSheetExtractor
 
         int frozen = 0;
         int frozenForIndirect = 0;
+        int frozenForUserFunctions = 0;
         foreach (int sheet in selection.Kept)
         {
             cancellationToken.ThrowIfCancellationRequested();
             OpenXmlSheet worksheet = workbook.Sheets[sheet];
             file.ReportWorksheet(worksheet.Name);
-            (int sheetFrozen, int sheetIndirect) = RewriteSheet(
+            (int sheetFrozen, int sheetIndirect, int sheetUserFunctions) = RewriteSheet(
                 worksheet,
                 plans[sheet],
                 model,
@@ -112,6 +117,7 @@ internal static class OpenXmlSheetExtractor
                 cancellationToken);
             frozen += sheetFrozen;
             frozenForIndirect += sheetIndirect;
+            frozenForUserFunctions += sheetUserFunctions;
         }
 
         foreach (TableRewrite table in tableRewrites.Where(table => table.Removed > 0))
@@ -140,6 +146,13 @@ internal static class OpenXmlSheetExtractor
 
         OpenXmlPartXml.Save(workbook.WorkbookPart, workbook.Document);
 
+        (bool removedVbaProject, IReadOnlyList<string> vbaWarnings) = ExtractVbaProject.Apply(
+            package,
+            workbook.WorkbookPart,
+            selection.Kept.Select(sheet => workbook.Sheets[sheet].Part!),
+            keepVbaProject,
+            selection.Removed.Count > 0,
+            cancellationToken);
         SheetExtractionEngine.DeleteThumbnail(package);
         DeleteUnreachableParts(package, reachableBefore);
         DropSheetTitles(package);
@@ -149,17 +162,17 @@ internal static class OpenXmlSheetExtractor
             warnings.Add(SheetExtractionEngine.IndirectWarning(frozenForIndirect));
         }
 
+        if (frozenForUserFunctions > 0)
+        {
+            warnings.Add(SheetExtractionEngine.UserFunctionWarning(frozenForUserFunctions));
+        }
+
         if (hyperlinksToRemovedSheets > 0)
         {
             warnings.Add(SheetExtractionEngine.HyperlinkWarning(hyperlinksToRemovedSheets));
         }
 
-        if (selection.Removed.Count > 0 &&
-            workbook.WorkbookPart.GetRelationshipsByType(OpenXmlExtractWorkbook.VbaProjectRelationship).Any())
-        {
-            warnings.Add(SheetExtractionEngine.MacroWarning());
-        }
-
+        warnings.AddRange(vbaWarnings);
         return new SheetExtractionEngine.SheetExtractionReport(
             new SheetExtractionChanges(
                 Array.AsReadOnly([.. selection.Kept.Select(sheet => workbook.Sheets[sheet].Name)]),
@@ -167,9 +180,11 @@ internal static class OpenXmlSheetExtractor
                 frozen,
                 removedNames,
                 removedExternalLinks,
-                removedTableFormulas),
+                removedTableFormulas,
+                removedVbaProject),
             warnings.AsReadOnly(),
-            indirectLocations);
+            indirectLocations,
+            userFunctionLocations);
     }
 
     private static void RejectUnsupportedParts(Package package, OpenXmlExtractWorkbook workbook)
@@ -205,8 +220,9 @@ internal static class OpenXmlSheetExtractor
     }
 
     // Fails the file on a tainted non-cell location; counts hyperlinks to removed sheets and
-    // locations that call INDIRECT or another sheet-dependent function, which stay.
-    private static (int Hyperlinks, int IndirectLocations) CheckLocations(
+    // locations that call INDIRECT or another sheet-dependent function, or a function of a removed
+    // VBA project, which stay.
+    private static (int Hyperlinks, int IndirectLocations, int UserFunctionLocations) CheckLocations(
         Package package,
         OpenXmlExtractWorkbook workbook,
         ExtractTaintModel model,
@@ -217,6 +233,7 @@ internal static class OpenXmlSheetExtractor
         FormulaLocationScan scan = OpenXmlFormulaLocations.Scan(package, workbook, model, selection.Kept, cancellationToken);
         int hyperlinks = 0;
         int indirect = 0;
+        int userFunctions = 0;
         foreach (FormulaLocation location in scan.Locations)
         {
             FormulaTaint taint = model.Classify(location.References, location.Sheet);
@@ -225,6 +242,11 @@ internal static class OpenXmlSheetExtractor
                 if (taint.CallsIndirect && location.Kind == FormulaLocationKind.Content)
                 {
                     indirect++;
+                }
+
+                if (taint.CallsUserFunction && location.Kind == FormulaLocationKind.Content)
+                {
+                    userFunctions++;
                 }
 
                 continue;
@@ -242,7 +264,7 @@ internal static class OpenXmlSheetExtractor
         }
 
         usedPivotCaches = scan.UsedPivotCaches;
-        return (hyperlinks, indirect);
+        return (hyperlinks, indirect, userFunctions);
     }
 
     private static Dictionary<int, SheetPlan> ReadSheets(
@@ -355,7 +377,7 @@ internal static class OpenXmlSheetExtractor
         return new SheetPlan(frozenGroups, freezesAny || frozenGroups.Count > 0, freezesArrayAnchor);
     }
 
-    private static (int Frozen, int Indirect) RewriteSheet(
+    private static (int Frozen, int Indirect, int UserFunctions) RewriteSheet(
         OpenXmlSheet sheet,
         SheetPlan plan,
         ExtractTaintModel model,
@@ -366,6 +388,7 @@ internal static class OpenXmlSheetExtractor
     {
         int frozen = 0;
         int indirect = 0;
+        int userFunctions = 0;
         OpenXmlPartXml.Rewrite(sheet.Part!, workbookPath, (reader, writer) =>
         {
             long nodes = 0;
@@ -407,6 +430,11 @@ internal static class OpenXmlSheetExtractor
                         {
                             indirect++;
                         }
+
+                        if (taint.CallsUserFunction)
+                        {
+                            userFunctions++;
+                        }
                     }
                 }
 
@@ -423,7 +451,7 @@ internal static class OpenXmlSheetExtractor
             }
         }, cancellationToken);
 
-        return (frozen, indirect);
+        return (frozen, indirect, userFunctions);
     }
 
     // Removes tainted formula definitions from the loaded table; the caller saves it.
@@ -706,7 +734,8 @@ internal static class OpenXmlSheetExtractor
         calculation.SetAttributeValue("fullCalcOnLoad", "1");
     }
 
-    // Deletes what only the removed sheets, links, caches, and the calculation chain reached.
+    // Deletes what only the removed sheets, links, caches, the calculation chain, and a removed VBA
+    // project reached.
     // Parts no relationship reached in the source are not this tool's to delete.
     internal static void DeleteUnreachableParts(Package package, HashSet<Uri> reachableBefore)
     {

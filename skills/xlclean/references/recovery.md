@@ -100,6 +100,20 @@ means the independent check found a difference between the source and the
 output, so nothing was published. That is a tool defect: report the
 workbook and the message, and do not retry or work around it.
 
+## `extract` and macros
+
+These are warnings, not failures; the output was published. "The VBA project
+was removed" means the copy carries no macro code: shapes, controls, or a
+custom ribbon the warnings count no longer work. Cell formulas that called its
+functions now hold their saved values, and such formulas in conditional
+formats or validations show errors after recalculation. If the user needs the
+macros or live functions in
+the copy, run the same extraction again with `--keep-vba` into the output
+directory and report the new `output` path. With `--keep-vba`, "The VBA
+project was kept unchanged" means the code was not checked: macros that name
+removed sheets fail, and the project may hold code the user did not mean to
+share, so say so rather than calling the copy clean.
+
 ## Invocation errors
 
 A top-level `error` means no workbook was attempted. `kind: usage` (exit 2)

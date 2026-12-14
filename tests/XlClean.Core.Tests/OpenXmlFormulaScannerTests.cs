@@ -148,6 +148,32 @@ public sealed class OpenXmlFormulaScannerTests
     }
 
     [TestMethod]
+    [DataRow("MyFunc(1)", true)]
+    [DataRow("1+myfunc(2,3)", true)]
+    [DataRow("IFERROR(OtherFunc(1),7)", true)]
+    [DataRow("_xludf.Old(1)", true, DisplayName = "_xludf. marks a user-defined function")]
+    [DataRow("_xlfn.LET(_xlpm.f,1,_xlpm.f(2))", true, DisplayName = "A LAMBDA parameter called like a function")]
+    [DataRow("Sheet1!MyFunc(1)", true, DisplayName = "Qualified by a sheet")]
+    [DataRow("'My Sheet'!MyFunc(1)", true, DisplayName = "Qualified by a quoted sheet")]
+    [DataRow("[0]!MyFunc(1)", true, DisplayName = "Qualified by this workbook")]
+    [DataRow("SUM(_xlfn.ANCHORARRAY(B3))+MyFunc(1)", true, DisplayName = "Beside a spill reference")]
+    [DataRow("SUM(1,2)+sum(3)", false)]
+    [DataRow("CONVERT(1,\"m\",\"ft\")", false, DisplayName = "CONVERT, which the Ftab table omits")]
+    [DataRow("GET.CELL(63,A1)", false)]
+    [DataRow("_xlfn.XLOOKUP(1,{1},{2})", false)]
+    [DataRow("_xlfn._xlws.SORT(A1:A3)", false)]
+    [DataRow("_xlfn.LET(_xlpm.x,1,_xlpm.x+1)", false)]
+    [DataRow("UdfName+1", false, DisplayName = "A name that is not called")]
+    [DataRow("\"MyFunc(1)\"", false, DisplayName = "A string literal")]
+    public void FlagsCallsToFunctionsExcelDoesNotDefine(string formula, bool userFunction)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
+
+        Assert.IsFalse(references.IsUnreadable, formula);
+        Assert.AreEqual(userFunction, references.CallsUserFunction, formula);
+    }
+
+    [TestMethod]
     [DataRow("INDIRECT(\"Gone!A1\")")]
     [DataRow("indirect(A1)+1")]
     [DataRow("_xlfn.SUM(INDIRECT(A1))")]

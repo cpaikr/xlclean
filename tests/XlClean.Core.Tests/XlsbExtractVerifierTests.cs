@@ -41,7 +41,7 @@ public sealed class XlsbExtractVerifierTests
     {
         (string source, string output, SheetExtractionChanges changes) = Extract(SummaryAndCalc);
 
-        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, changes, CancellationToken.None);
+        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, keepVbaProject: false, changes, CancellationToken.None);
     }
 
     [TestMethod]
@@ -166,7 +166,7 @@ public sealed class XlsbExtractVerifierTests
             return records;
         });
         (string output, SheetExtractionChanges changes) = Extract(source, SummaryAndCalc);
-        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, changes, CancellationToken.None);
+        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, keepVbaProject: false, changes, CancellationToken.None);
         Edit(output, SheetUri(output, "Calc"), records => records.Where(record => record.Type != XlsbExtractRecords.CellMeta));
 
         AssertFails(source, output, changes, "cell metadata was dropped before a cell that was not frozen");
@@ -448,7 +448,7 @@ public sealed class XlsbExtractVerifierTests
         }
 
         (string output, SheetExtractionChanges changes) = Extract(source, SummaryAndCalc);
-        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, changes, CancellationToken.None);
+        XlsbExtractVerifier.Verify(source, output, SummaryAndCalc, keepVbaProject: false, changes, CancellationToken.None);
 
         using (System.IO.Packaging.Package package = System.IO.Packaging.Package.Open(output, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
@@ -462,10 +462,54 @@ public sealed class XlsbExtractVerifierTests
         AssertFails(source, output, changes, "whose target '/docProps/thumbnail.jpeg' was removed");
     }
 
+    [TestMethod]
+    public void VbaProjectMustBeGoneByDefaultAndKeptOnRequest()
+    {
+        string source = Copy("ExtractExternal.xlsb", testDirectory);
+        AddPart(source, "/xl/vbaProject.bin", "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, WorkbookUri, [0xD0, 0xCF]);
+        string[] keep = ["Keep"];
+        (string output, SheetExtractionChanges changes) = Extract(source, keep);
+        string removed = Path.Combine(testDirectory, "Removed.xlsb");
+        File.Move(output, removed);
+        (string kept, SheetExtractionChanges keptChanges) = Extract(source, keep, keepVbaProject: true);
+
+        Assert.IsTrue(XlsbExtractVerifier.Verify(source, removed, keep, keepVbaProject: false, changes, CancellationToken.None));
+        Assert.IsFalse(XlsbExtractVerifier.Verify(source, kept, keep, keepVbaProject: true, keptChanges, CancellationToken.None));
+
+        // The project left behind in default mode; the project missing when it was to be kept.
+        ExtractVerificationException leftBehind = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => XlsbExtractVerifier.Verify(source, kept, keep, keepVbaProject: false, keptChanges, CancellationToken.None));
+        StringAssert.Contains(leftBehind.Message, "VBA project was to be removed");
+        ExtractVerificationException missing = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => XlsbExtractVerifier.Verify(source, removed, keep, keepVbaProject: true, changes, CancellationToken.None));
+        StringAssert.Contains(missing.Message, "/xl/vbaProject.bin");
+    }
+
+    [TestMethod]
+    public void UserFunctionCallKeptAfterTheProjectWentFails()
+    {
+        string source = Copy("ExtractUserFunctions.xlsb", testDirectory);
+        AddPart(source, "/xl/vbaProject.bin", "application/vnd.ms-office.vbaProject", OpenXmlExtractWorkbook.VbaProjectRelationship, WorkbookUri, [0xD0, 0xCF]);
+        string[] keep = ["Keep", "Keep2"];
+        (string output, SheetExtractionChanges changes) = Extract(source, keep);
+        Assert.IsTrue(XlsbExtractVerifier.Verify(source, output, keep, keepVbaProject: false, changes, CancellationToken.None));
+
+        // Put =MyFunc(1) back into A1, as a transform that missed the call would leave it.
+        List<Biff12Record> sourceRecords = Records(source, SheetUri(source, "Keep"));
+        Biff12Record sourceCell = sourceRecords[CellIndex(sourceRecords, "A1")];
+        Edit(output, SheetUri(output, "Keep"), records =>
+        {
+            records[CellIndex(records, "A1")] = sourceCell;
+            return records;
+        });
+
+        AssertFails(source, output, changes, "calls a function of the removed VBA project");
+    }
+
     private static void AssertFails(string source, string output, SheetExtractionChanges changes, string message)
     {
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => XlsbExtractVerifier.Verify(source, output, changes.KeptSheets, changes, CancellationToken.None));
+            () => XlsbExtractVerifier.Verify(source, output, changes.KeptSheets, keepVbaProject: false, changes, CancellationToken.None));
         StringAssert.Contains(exception.Message, message);
     }
 
@@ -526,13 +570,14 @@ public sealed class XlsbExtractVerifierTests
         return (source, output, changes);
     }
 
-    private (string Output, SheetExtractionChanges Changes) Extract(string source, string[] sheets)
+    private (string Output, SheetExtractionChanges Changes) Extract(string source, string[] sheets, bool keepVbaProject = false)
     {
         string output = Path.Combine(testDirectory, "Output.xlsb");
         File.Copy(source, output);
         SheetExtractionEngine.SheetExtractionReport report = XlsbSheetExtractor.Transform(
             new WorkbookFile(output, source, source, WorkbookFormat.Binary, 0, 1, null),
             sheets,
+            keepVbaProject,
             CancellationToken.None);
         return (output, report.Changes);
     }

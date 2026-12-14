@@ -11,8 +11,9 @@ using System.Text;
 /// reports sheet prefixes before <c>!</c> (plain, quoted with <c>''</c> escapes, 3-D spans, and
 /// <c>[n]</c> or <c>[Book.xlsx]</c> external prefixes), identifiers that are not cell, column, or
 /// row references (candidates for defined names and tables), table names of structured
-/// references, and calls to <c>INDIRECT</c> and the functions whose result depends on the set of
-/// sheets. It has no workbook knowledge; <see cref="ExtractTaintModel"/> judges what it reports.
+/// references, calls to <c>INDIRECT</c> and the functions whose result depends on the set of
+/// sheets, and calls to functions Excel does not define (<see cref="ExcelFunctionNames"/>). It
+/// has no workbook knowledge; <see cref="ExtractTaintModel"/> judges what it reports.
 /// </para>
 /// <para>
 /// <c>[0]</c> is this workbook: Excel writes a chart series that uses a workbook-level name as
@@ -305,11 +306,22 @@ internal static class OpenXmlFormulaScanner
                     result.MarkSpill();
                 }
 
+                MarkIfUserDefined(word);
+
                 result.AddName(new NameReference(null, word));
                 return true;
             }
 
             return Classify(word, null, external: false);
+        }
+
+        // A call, qualified or not, to a function Excel does not define.
+        private void MarkIfUserDefined(string function)
+        {
+            if (ExcelFunctionNames.IsUserDefined(function))
+            {
+                result.MarkUserFunction();
+            }
         }
 
         // At '!' in a defined name: "!$A$1" or "!A:A" reads the sheet the name is used on. Only a
@@ -529,6 +541,7 @@ internal static class OpenXmlFormulaScanner
                     }
 
                     result.AddName(new NameReference(sheet.First, word));
+                    MarkIfUserDefined(word);
                 }
 
                 return true;
@@ -677,7 +690,13 @@ internal static class OpenXmlFormulaScanner
                 }
 
                 result.AddName(new NameReference(null, name, WorkbookLevel: true));
-                return Peek == '(' || MarkReference();
+                if (Peek == '(')
+                {
+                    MarkIfUserDefined(name);
+                    return true;
+                }
+
+                return MarkReference();
             }
 
             if (Peek == '\'')

@@ -89,6 +89,10 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] `xlclean extract` for `.xlsb`: `rgce` token walker, record tables
   confirmed against Excel-saved fixtures, `BrtExternSheet` and defined-name
   renumbering, transform, and verifier.
+- [x] `extract` removes the VBA project by default and keeps it unchanged with
+  `--keep-vba` (owner decision, 2026-12-14; [plans/extract.md](plans/extract.md)),
+  and then freezes kept cell formulas that call functions of the removed
+  project.
 - [ ] Release `extract` (Core and CLI); add it to the GUI.
 
 ## Product constraints
@@ -99,8 +103,9 @@ files, without modifying source workbooks or overwriting earlier outputs.
   output is published.
 - Existing output files are preserved. Name collisions receive a numbered
   suffix.
-- `.xlsm`/`.xlsb` VBA content and formulas outside the selected scope are
-  preserved.
+- `values` and `styles` preserve `.xlsm`/`.xlsb` VBA content; `values`
+  preserves formulas outside the selected scope. `extract` removes the VBA
+  project unless `--keep-vba` is passed.
 - `.xlsb` is rewritten at the [MS-XLSB] record level without a third-party
   library; only formula-bearing records change. Record layouts were confirmed
   against files saved by Excel. A BIFF12 formula record always stores its
@@ -266,6 +271,30 @@ files, without modifying source workbooks or overwriting earlier outputs.
   real VBA project, XLM macro and dialog sheets, `BrtSupSame` and `BrtSupAddin`
   links, several external workbooks in one file, totals-row formula removal in
   `.xlsb`, and real-world samples.
+- `extract` VBA removal (2026-12-14, branch `feat/extract-drop-vba`, not
+  released): 693 tests pass (Core 512, CLI 100, App 41, Update 40). No real
+  VBA project could be made on this machine: form controls and dialog sheets
+  do not create one, ActiveX insertion is blocked, and the VBA object model
+  is not trusted and was not scripted. The Excel round trip therefore used
+  Excel-saved `.xlsm` and `.xlsb` workbooks (form button and shape macros,
+  cross-sheet formulas) with a synthetic `vbaProject.bin` and signature
+  added. Default-mode outputs of both formats opened in Excel 16 with no
+  repair log or "[Repaired]" caption, `HasVBProject` False, shapes keeping
+  their `OnAction`, the source values before and after `CalculateFull`, and
+  re-saved and reopened cleanly. Keep mode was not opened in Excel, since
+  Excel rejects the synthetic project (as it rejects the source with it).
+  Not verified against Excel: a real project under `--keep-vba`, ActiveX
+  controls, and the code name in an `.xlsb` whose project was removed.
+  Freezing formulas that call functions of the removed project (owner
+  decision, 2026-12-14) was checked the same way on the Excel-saved
+  `ExtractUserFunctions` fixture: both default-mode outputs opened without
+  repair, frozen cells kept their saved values (including `MyFunc` inside
+  LET and beside a spill reference), and the kept `XLOOKUP`, `SUM`,
+  `CONVERT`, `LET`, and `SEQUENCE` formulas gave the source values after
+  `CalculateFull`. Excel 16 stores a call to an unknown function in `.xlsb`
+  as a name token, the arguments, and PtgFuncVar 0x00FF. The real function
+  values of a working project were not seen; the fixture's cached values are
+  `#NAME?`.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
@@ -274,8 +303,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
 
 - Style cleanup samples: whether the owner supplies real bloated workbooks
   (see [plans/style-cleanup.md](plans/style-cleanup.md#open-questions)).
-- `extract` and VBA: a macro workbook keeps a document module for each
-  removed sheet in its project. Whether Excel opens such a file without a
-  repair prompt is untested; if it does not, macro workbooks fail until the
-  owner chooses between that and dropping the project
+- `extract --keep-vba`: a kept project still has a document module for each
+  removed sheet. Whether Excel opens such a file without a repair prompt is
+  untested, because no real project could be made here
   ([plans/extract.md](plans/extract.md#open-questions)).

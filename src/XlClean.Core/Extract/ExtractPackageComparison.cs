@@ -9,30 +9,39 @@ using System.IO.Packaging;
 /// </summary>
 /// <remarks>
 /// The check runs from the source side as well as the output side, so a part or relationship the
-/// transform dropped by mistake (the VBA project, the document properties, a kept sheet's drawing)
-/// fails even though nothing in the output refers to it any more.
+/// transform dropped by mistake (a kept VBA project, the document properties, a kept sheet's
+/// drawing) fails even though nothing in the output refers to it any more. That a removed VBA
+/// project is really gone is <see cref="ExtractVbaProject.Verify"/>'s check.
 /// </remarks>
 internal static class ExtractPackageComparison
 {
     /// <summary>
     /// The relationships an extraction may remove: the thumbnail; the workbook's relationships to
-    /// removed sheets, external links, the calculation chain, and volatile dependencies; and the
+    /// removed sheets, external links, the calculation chain, and volatile dependencies; the
     /// workbook's relationships to pivot caches that no kept pivot table uses and whose source is
-    /// a range, table, or name of this workbook.
+    /// a range, table, or name of this workbook; and, unless the project is kept, the workbook's
+    /// relationship to its VBA project.
     /// </summary>
     /// <param name="source">The source package.</param>
     /// <param name="workbookPart">The source workbook part.</param>
     /// <param name="removedSheetRelationshipIds">The workbook relationship ids of the removed sheets.</param>
     /// <param name="keptSheetParts">The source parts of the kept worksheets.</param>
     /// <param name="hasWorkbookSource">Whether a pivot cache definition part may be deleted when unused.</param>
+    /// <param name="keepVbaProject">Whether the VBA project was to be kept.</param>
     public static HashSet<(Uri Source, string Id)> RemovableRelationships(
         Package source,
         PackagePart workbookPart,
         IEnumerable<string> removedSheetRelationshipIds,
         IEnumerable<PackagePart> keptSheetParts,
-        Func<PackagePart, bool> hasWorkbookSource)
+        Func<PackagePart, bool> hasWorkbookSource,
+        bool keepVbaProject)
     {
         HashSet<(Uri Source, string Id)> removable = [];
+        if (!keepVbaProject)
+        {
+            removable.UnionWith(ExtractVbaProject.ProjectRelationships(workbookPart));
+        }
+
         foreach (PackageRelationship thumbnail in source.GetRelationshipsByType(SheetExtractionEngine.ThumbnailRelationship))
         {
             removable.Add((OpenXmlExtractWorkbook.PackageRoot, thumbnail.Id));

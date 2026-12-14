@@ -42,11 +42,30 @@ records Excel writes, not records the tests construct.
   (`=SUM(A1#)`), `F1` (`=SUM(E1#)`), `G1` (`=ROWS(Keep!E1#)`), and the
   workbook name `SpillName` (`=Keep!$E$1#`, used by `H1`) hold the spill
   operator as Excel writes it: `PtgName` to the hidden `_xlfn.ANCHORARRAY`.
+- `ExtractMacroCallers.xlsm` and `ExtractMacroCallers.xlsb` (2026-12-14):
+  sheets `Keep`, `Gone`, and `Keep2`, saved from one Excel-built workbook.
+  `Keep` has a form button and a rectangle with assigned macros, a rectangle
+  and a check box without, and formulas that read `Gone` and `Keep2`; `Gone`
+  has a rectangle with a macro. The macros do not exist and Excel wrote no VBA
+  project; tests add a synthetic one. Excel writes the button's macro in VML
+  `x:FmlaMacro` and leaves the paired DrawingML shape's `macro` empty, in both
+  formats.
+- `ExtractUserFunctions.xlsm` and `ExtractUserFunctions.xlsb` (2026-12-14):
+  sheets `Keep`, `Gone`, and `Keep2`, saved from one Excel-built workbook.
+  `Keep!A1:A10` hold `=MyFunc(1)`, `=1+MyFunc(2,3)`, `=UdfName` (a workbook
+  name defined as `=MyFunc(5)`), `XLOOKUP`, `SUM`, `CONVERT`, and `LET`
+  calls, `=Gone!A1+1`, `=Keep2!A1*2`, and `=IFERROR(OtherFunc(1),7)`;
+  `A11` is `=LET(x,1,MyFunc(x))` and `A12` `=SUM(B3#)+MyFunc(1)`, where `B3`
+  spills `=SEQUENCE(2)`. `B1` has three conditional formats, two of which
+  call `MyFunc`, one through `UdfName`. No function `MyFunc` or `OtherFunc`
+  exists, so their cells cache `#NAME?`, and Excel wrote no VBA project;
+  tests add a synthetic one.
 
 Before committing, `docProps/core.xml` was replaced (author fields and dates)
-and the save-folder record group (`BrtAbsPath15` in `workbook.bin`) was
-removed. In the extraction fixtures the pivot caches' "refreshed by" user name
-was overwritten with a placeholder of the same length, and the absolute path of
+and the save-folder record group (`BrtAbsPath15` in `workbook.bin`, or
+`x15ac:absPath` in `workbook.xml`) was removed. In the extraction fixtures the
+pivot caches' "refreshed by" user name was overwritten with a placeholder of
+the same length, and the absolute path of
 `Source.xlsx` in the external link's relationships was replaced. Every other
 part's content is what Excel saved; the edited zip entries carry new
 timestamps.

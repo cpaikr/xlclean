@@ -34,6 +34,8 @@ Made by the owner on 2026-12-14.
 | External links | Broken as well: formulas that read another workbook are frozen and the link parts removed. |
 | Formats | `.xlsx`, `.xlsm`, and `.xlsb` in the same release. |
 | Scope | Core and CLI. The GUI follows later. Output suffix `_시트추출`. |
+| VBA project | Removed by default in `.xlsm` and `.xlsb`, with everything only it reaches (signatures). `--keep-vba` (extract only, no short form) keeps it byte for byte. Extension and workbook content type stay. Code names, XLM sheets, and custom UI are left alone; macro callers on kept sheets are counted in a warning, not stripped. |
+| Functions of a removed project | When the project is removed, a kept cell formula that calls a function Excel does not define (a VBA or add-in function) is frozen and counted in a warning, so no number changes when Excel recalculates. Nothing changes under `--keep-vba` or without a project. |
 
 Defaults chosen within that scope:
 
@@ -62,13 +64,13 @@ Defaults chosen within that scope:
   table, or name of this workbook, external-link parts (with
   their cached values) are deleted, the calculation chain is deleted, and the
   sheet-title list in `docProps/app.xml`, the package thumbnail, and
-  workbook web-publish entries are dropped. Not cleaned: the VBA project,
-  custom XML parts, rich-data parts, document properties, printer settings,
-  and unused styles (`xlclean styles` handles those). The README states this
-  limit. An unused cache of external data, an OLAP cube, a consolidation, or
-  a scenario stays with its cached records: cube functions such as
-  `CUBEVALUE` use an OLAP cache through its connection with no pivot table,
-  and this tool does not judge the other source kinds. A consolidation cache
+  workbook web-publish entries are dropped. Not cleaned: custom XML parts,
+  rich-data parts, document properties, printer settings, and unused styles
+  (`xlclean styles` handles those). The README states this limit. An unused
+  cache of external data, an OLAP cube, a consolidation, or a scenario stays
+  with its cached records: cube functions such as `CUBEVALUE` use an OLAP
+  cache through its connection with no pivot table, and this tool does not
+  judge the other source kinds. A consolidation cache
   of a removed sheet therefore keeps that sheet's cached values; the README
   states this limit too.
 - **A workbook with a Power Pivot data model fails**
@@ -81,6 +83,22 @@ Defaults chosen within that scope:
 - **Slicer and timeline caches** fail the file in this release
   (`unsupported-workbook-content`); they reference pivot caches and tables
   through structures this release does not rewrite.
+- **The VBA project goes unless `--keep-vba`.** This tool does not rewrite
+  `vbaProject.bin`, so a kept project carries modules for removed sheets and
+  code the owner may not mean to share. Removal deletes the workbook's
+  `vbaProject` relationship; the generic unreachable-part cleanup then
+  deletes the project and its signature parts, with no signature
+  relationship types named in code. Shapes, pictures, form controls, and
+  ActiveX controls on kept sheets that call macros stay but no longer work,
+  and a warning counts them: a non-blank `macro` attribute on a DrawingML
+  `xdr`/`cdr` element (outside `mc:Fallback`), a non-blank VML `x:FmlaMacro`,
+  and each `control` relationship of a kept sheet. Excel 16 pairs a form
+  control's VML shape with a DrawingML shape whose `macro` is empty, so a
+  form button counts once (confirmed in `ExtractMacroCallers`). The
+  worksheet's `controlPr macro` repeats the VML and is not counted. A custom
+  ribbon with a callback attribute (`on*`, `get*`, `loadImage`) gets its own
+  warning; an unreadable ribbon part counts as having one. Cell formulas that
+  call the project's functions freeze (rule 7 below).
 - **Calculation state** follows `values`: when anything was frozen or a
   sheet removed, the calculation chain is deleted and full calculation on
   load is requested. Manual calculation mode warns that saved values may be
@@ -101,8 +119,11 @@ cell, as Excel's Break Link does) when it:
    `GET.CELL`, `EVALUATE`, `TEXTREF`, `GET.DOCUMENT`, `NAMES`, `GET.DEF`),
    directly or through a defined name (counted in a warning; the name itself
    stays);
-6. cannot be fully read by the scanner; or
-7. uses the spill operator (`A1#`, stored as `_xlfn.ANCHORARRAY`), directly
+6. cannot be fully read by the scanner;
+7. calls a function Excel does not define (a VBA or add-in function),
+   directly or through a defined name, when the VBA project is removed
+   (counted in a warning; the name itself stays); or
+8. uses the spill operator (`A1#`, stored as `_xlfn.ANCHORARRAY`), directly
    or through a defined name, while an array or dynamic-array formula on a
    kept sheet is frozen.
 
@@ -116,7 +137,7 @@ a frozen constant. A
 tainted table calculated-column or totals-row formula definition is removed
 the way `values` removes it, and the totals-row function setting stays.
 
-Rule 7 is blanket, like the data-table rule: a frozen anchor keeps its
+Rule 8 is blanket, like the data-table rule: a frozen anchor keeps its
 spilled values but no longer spills, so a spill reference to it would read
 `#REF!` on recalculation, and which anchor a spill reference names is not
 tracked. Every frozen array formula counts as a frozen anchor (an
@@ -132,12 +153,56 @@ sheet.
 validation cannot be frozen and cannot be resolved; it stays, with a warning
 that gives the count.
 
+Rule 7 applies only when the VBA project is removed; the model takes that as
+a flag, so `--keep-vba` and workbooks without a project behave as before. A
+call to a function Excel does not define is told apart per format:
+
+- **SpreadsheetML** stores every call as text: an identifier followed by `(`.
+  It is user-defined unless it carries a future-function prefix (`_xlfn.`,
+  which covers `_xlfn._xlws.`, or `_xlws.`) or names a built-in function.
+  Calls qualified by a sheet (`Sheet1!F(`) or by this workbook (`[0]!F(`)
+  are judged the same way.
+  The built-in list (`ExcelFunctionNames`) is the 475 names of the
+  [MS-XLSB] 2.5.98.10 Ftab table, every row but 0x00FF, plus `CONVERT`,
+  which Excel 16 stores as function 0x01D4 although the table omits it.
+  Names compare ordinal ignoring case. `_xludf.` marks a user-defined
+  function whose name a later Excel took, so it counts; a call through a
+  `_xlpm.` LAMBDA parameter counts too. A built-in missing from the list
+  only freezes more, and only when the project is removed.
+- **`.xlsb`** stores a built-in function by its Ftab number and every other
+  call as a PtgName or PtgNameX to the function's name, then the arguments,
+  then PtgFuncVar with tab 0x00FF and one more parameter than the arguments
+  (Excel 16: `=MyFunc(1)` is `23 05000000 1E0100 42 02 FF00`, with name 5
+  `MyFunc`; Excel adds a `BrtName` for each such function). Which name token
+  a call uses is not tracked: the first operand of each call can be found
+  only by replaying the operand stack, which needs the parameter count of
+  every fixed-arity built-in (PtgFunc), and the Ftab page gives those only
+  as grammars. Instead, a formula calls a user-defined function when it has
+  more 0x00FF calls than name tokens that resolve, by index, to a
+  workbook-level future-function name: `_xlfn.` or `_xlws.` prefix and the
+  `BrtName` fFutureFunction bit (bit 17). The premise is that such a name
+  appears only as the function of a call. Excel 16 holds to it even for the
+  spill operator: `=SUM(B3#)` is `_xlfn.ANCHORARRAY(B3)`, a PtgName, a
+  PtgRef, and PtgFuncVar 2 0x00FF. LET and LAMBDA parameters are `_xlpm.`
+  names, which Excel also flags fFutureFunction (`BrtName` flags 0x20019,
+  against 0x2000B for future functions), so the prefix is what leaves them
+  out. `=LET(x,1,MyFunc(x))` and `=SUM(B3#)+MyFunc(1)` in
+  `ExtractUserFunctions` both have two calls and one future-function name,
+  and freeze. A LAMBDA called in place (`LAMBDA(x,x+1)(2)`) has a call with
+  no name of its own and freezes, which only freezes more.
+
+A defined name whose definition calls such a function is kept, and every
+formula that uses it freezes, as with `INDIRECT`. These freezes feed the
+data-table and spill rules like any other. In conditional formats and data
+validations they cannot be frozen; they stay and are counted in a second
+warning, since Excel shows an error for them after recalculation.
+
 A formula to freeze that has no saved value fails the file with
 `missing-cached-value`, by the same rule `values` uses (shared code).
 
 ## What fails the file
 
-On a kept sheet, any of these that is tainted by rules 1 to 4, 6, or 7:
+On a kept sheet, any of these that is tainted by rules 1 to 4, 6, or 8:
 conditional-format formulas (including the x14 extension form), data
 validation formulas, sparkline ranges, chart and chartEx formulas in the
 sheet's drawings, pivot-chart sources, shape text links, linked pictures
@@ -311,8 +376,10 @@ The pipeline's reopen check stays. The operation adds, for both formats:
   location resolves to a sheet the output has, no location reads another
   workbook, every 3-D span covers only kept sheets in the source order,
   every name reference resolves to a name with the same text as in the
-  source, and no identifier names a table that was removed. In `.xlsb` no
-  walked token uses a not-found `BrtExternSheet` entry.
+  source, and no identifier names a table that was removed. No kept cell
+  formula calls `INDIRECT` or, when the project was removed, a function
+  Excel does not define. In `.xlsb` no walked token uses a not-found
+  `BrtExternSheet` entry.
 - **Workbook.** The output's sheets are exactly the kept ones, in order, no
   part of a removed sheet remains in the package, and every cache id a kept
   pivot table uses is listed for the cache it uses and for the cache part the
@@ -321,11 +388,16 @@ The pipeline's reopen check stays. The operation adds, for both formats:
   unless it is in the allowed-removal set: the thumbnail; the workbook's
   relationships to removed sheets, external links, the calculation chain,
   volatile dependencies, and unused caches whose source is this workbook;
-  and, in `.xlsb`, a changed sheet's binary index. Every part survives unless
-  only those relationships reached it, so the VBA project and the document
-  properties must survive. Every source defined name survives unless it is
-  local to a removed sheet or tainted under the source model for this
-  extraction (names compared by name and scope sheet).
+  the workbook's VBA project relationship unless `--keep-vba`; and, in
+  `.xlsb`, a changed sheet's binary index. Every part survives unless only
+  those relationships reached it, so the document properties, and under
+  `--keep-vba` the project and its signatures, must survive byte for byte.
+  By default no VBA project relationship may remain; a project part left
+  behind already fails as unreferenced. The engine also requires the
+  verifier's finding to match the reported `removedVbaProject`. Every source
+  defined name survives unless it is local to a removed sheet or tainted
+  under the source model for this extraction (names compared by name and
+  scope sheet).
 - **Recalculation hazards.** When a cell lost its formula or a table a
   formula definition, no data table remains; when an array formula lost its
   definition, no kept formula, name, or location uses the spill operator.
@@ -348,22 +420,32 @@ independent checks.
 ## CLI
 
 ```text
-xlclean extract --output <dir> --sheet <name> [--sheet <name>]... <workbook>...
+xlclean extract --output <dir> --sheet <name> [--sheet <name>]...
+                [--keep-vba] <workbook>...
 ```
 
 - `-s`, `--sheet <name>`: required, repeatable. Repeating the flag is the
   convention `--exclude` already uses, and a sheet name may contain commas,
   semicolons, and spaces, so a delimited list would need an escaping rule.
+- `--keep-vba`: a flag. It takes no value, may appear once, and is a usage
+  error on `values` and `styles`.
 - Every workbook of the batch must hold every named sheet.
 - Output name `Book_시트추출.xlsx`, numbered on collision.
 - `changes`: `keptSheets` and `removedSheets` (name arrays in workbook
   order), `frozenFormulas`, `removedDefinedNames`, `removedExternalLinks`,
-  and `removedTableFormulaDefinitions` (the name `values` uses), a number in
-  both formats.
+  `removedTableFormulaDefinitions` (the name `values` uses), a number in
+  both formats, and `removedVbaProject`, true when the source had a project
+  and the output does not.
 - Warnings: manual calculation mode; formulas frozen for `INDIRECT` or a
   sheet-set function (count); such formulas kept outside the cells, in
   conditional formats and validations (count); hyperlinks to removed sheets
-  (count); a VBA project is present and may refer to removed sheets.
+  (count); formulas frozen because they call functions from the removed
+  VBA project (count), and such formulas kept outside the cells (count);
+  the VBA project was removed; shapes or controls on kept sheets
+  that no longer run their macros (count); a custom ribbon whose macro
+  buttons no longer work; with `--keep-vba` and a removed sheet, the kept
+  project was not checked. The phrases are constants on
+  `SheetExtractionEngine`.
 - No new failure kind. A relationship target the package cannot resolve is
   `invalid-workbook` in both formats.
 
@@ -389,26 +471,34 @@ xlclean extract --output <dir> --sheet <name> [--sheet <name>]... <workbook>...
 5. Excel desktop round trip of both formats; settle the VBA question below.
 6. README, PLAN, and the `skills/xlclean` skill.
 
-All six steps are done; the VBA question below is still open.
+All six steps are done. The VBA project is removed by default (owner
+decision); the question below remains for `--keep-vba` only.
 
 ## Open questions
 
-- **VBA project.** A macro workbook keeps a document module per sheet in
-  `vbaProject.bin`, which this tool does not rewrite. Whether Excel opens a
-  workbook whose project has modules for sheets that no longer exist without
-  a repair prompt is settled by the round trip in step 5. If it does not,
-  macro workbooks fail with `unsupported-workbook-content` until the owner
-  chooses between that and dropping the project. Still open after both
-  round trips: the test machine does not trust programmatic access to VBA
-  projects, so no tested workbook had a real project. A macro-enabled
-  package without one opened cleanly. Until it is settled, extract keeps the
-  project unchanged and warns.
+- **A project kept with `--keep-vba`.** It still has a document module per
+  removed sheet. Whether Excel opens such a workbook without a repair prompt
+  is untested: the test machine does not trust programmatic access to VBA
+  projects and blocks ActiveX insertion, and form controls and dialog sheets
+  do not make Excel write a project, so no tested workbook had a real one.
 
 ## Unverified
 
 Settled by the OpenXML round trip: Excel opens without a repair prompt a
 workbook whose active sheet was removed, so that `activeTab` moves to a kept
 sheet and no kept sheet has `tabSelected`.
+
+Settled by the VBA removal round trip (2026-12-14): Excel-saved `.xlsm`
+and `.xlsb` workbooks with a form button and shape macros and a synthetic
+`vbaProject.bin` and signature, extracted by default, opened with no repair
+log or "[Repaired]" caption, `HasVBProject` False, the macro assignments
+still on the shapes, the source values before and after `CalculateFull`, and
+re-saved cleanly. Excel rejects the synthetic project itself, so keep-mode
+outputs were not opened. The same held for `ExtractUserFunctions` in both
+formats: the six cells that call `MyFunc` or `OtherFunc` (including the LET
+and spill cases) and the cell that reads `Gone` held their saved values, and
+`XLOOKUP`, `SUM`, `CONVERT`, `LET`, `SEQUENCE`, and the `Keep2` reference
+stayed formulas with the source values after `CalculateFull`.
 
 Settled by the `.xlsb` round trip: the `Xti` not-found value is `-1`, and
 Excel loads and re-saves a workbook with unused not-found entries without a
@@ -419,5 +509,11 @@ confirmed (see the `.xlsb` section).
   (`BrtListTrFmla`), `BrtSupSame` and `BrtSupAddin` supporting links,
   several external workbooks in one file, and the Excel 2010 icon set and
   color scale records.
+- ActiveX controls: counted from a kept sheet's `control` relationships in
+  both formats; no Excel-saved file with one was available, so the `.xlsb`
+  relationship type is assumed to match `.xlsx`.
+- An `.xlsb` whose project was removed keeps its code names
+  (`BrtWbProp`, `BrtWsProp`); the round trip's synthetic `.xlsb` source had
+  none.
 - `.xlsb` macro (XLM) and dialog sheets: they are not worksheets, so naming
   one fails as unsupported content, and removing one is untested.

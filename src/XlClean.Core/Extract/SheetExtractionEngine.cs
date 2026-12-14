@@ -64,6 +64,13 @@ public sealed class SheetExtractionRequest
     /// <summary>Gets the worksheets to keep, as requested.</summary>
     public IReadOnlyList<string> SheetNames { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether each output keeps its source's VBA project unchanged.
+    /// By default the project is removed, because it is not rewritten: it can name removed sheets
+    /// and carry code the owner did not mean to share.
+    /// </summary>
+    public bool KeepVbaProject { get; init; }
+
     /// <summary>The message for a sheet named twice, shared with the command line.</summary>
     public static string DuplicateSheetMessage(string sheetName) => $"Sheet '{sheetName}' was named more than once.";
 }
@@ -78,13 +85,15 @@ public sealed class SheetExtractionRequest
 /// Table calculated-column and totals-row formula definitions removed because they read what was
 /// removed.
 /// </param>
+/// <param name="RemovedVbaProject">Whether the source had a VBA project and the output does not.</param>
 public sealed record SheetExtractionChanges(
     IReadOnlyList<string> KeptSheets,
     IReadOnlyList<string> RemovedSheets,
     int FrozenFormulas,
     int RemovedDefinedNames,
     int RemovedExternalLinks,
-    int RemovedTableFormulaDefinitions);
+    int RemovedTableFormulaDefinitions,
+    bool RemovedVbaProject);
 
 /// <summary>The observable outcome for one input workbook.</summary>
 /// <param name="Changes">What changed; null exactly when the workbook failed.</param>
@@ -170,11 +179,36 @@ public static class SheetExtractionEngine
     /// </summary>
     public const string IndirectLocationWarningPhrase = "outside the cells call INDIRECT";
 
+    /// <summary>
+    /// Phrase in the warning for cell formulas frozen because they call a function the removed VBA
+    /// project may define, whose first number is their count.
+    /// </summary>
+    public const string UserFunctionWarningPhrase = "call functions from the removed VBA project were frozen";
+
+    /// <summary>
+    /// Phrase in the warning for conditional formats, data validations, and other formulas outside
+    /// the cells that call a function the removed VBA project may define and were kept, whose first
+    /// number is their count.
+    /// </summary>
+    public const string UserFunctionLocationWarningPhrase = "outside the cells call functions from the removed VBA project";
+
     /// <summary>Phrase in the warning for hyperlinks to removed sheets, whose first number is their count.</summary>
     public const string HyperlinkWarningPhrase = "point to removed sheets";
 
-    /// <summary>Phrase in the warning for a workbook with a VBA project.</summary>
-    public const string MacroWarningPhrase = "VBA project";
+    /// <summary>Phrase in the warning for a VBA project removed from the output, the default.</summary>
+    public const string VbaProjectRemovedWarningPhrase = "VBA project was removed";
+
+    /// <summary>Phrase in the warning for a VBA project kept on request while sheets were removed.</summary>
+    public const string VbaProjectKeptWarningPhrase = "VBA project was kept unchanged";
+
+    /// <summary>
+    /// Phrase in the warning for shapes and controls on the kept sheets that run macros of a removed
+    /// VBA project, whose first number is their count.
+    /// </summary>
+    public const string MacroCallerWarningPhrase = "no longer run their macros";
+
+    /// <summary>Phrase in the warning for a custom ribbon whose callbacks a removed VBA project answered.</summary>
+    public const string CustomUiWarningPhrase = "custom ribbon";
 
     /// <summary>The package relationship to the thumbnail picture, in both formats.</summary>
     internal const string ThumbnailRelationship = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail";
@@ -227,11 +261,26 @@ public static class SheetExtractionEngine
         $"{count} formulas {IndirectLocationWarningPhrase} or another function that depends on the set of sheets; " +
         "they were kept, and their targets were not checked.";
 
+    internal static string UserFunctionWarning(int count) =>
+        $"{count} formulas that {UserFunctionWarningPhrase}.";
+
+    internal static string UserFunctionLocationWarning(int count) =>
+        $"{count} formulas {UserFunctionLocationWarningPhrase}; they were kept and show errors when Excel recalculates.";
+
     internal static string HyperlinkWarning(int count) =>
         $"{count} hyperlinks {HyperlinkWarningPhrase} and no longer lead anywhere.";
 
-    internal static string MacroWarning() =>
-        $"The workbook has a {MacroWarningPhrase}, which was kept unchanged; macros that refer to removed sheets will fail.";
+    internal static string VbaProjectRemovedWarning() =>
+        $"The {VbaProjectRemovedWarningPhrase}; pass --keep-vba to keep it.";
+
+    internal static string VbaProjectKeptWarning() =>
+        $"The {VbaProjectKeptWarningPhrase} and its code was not checked; macros that refer to removed sheets will fail.";
+
+    internal static string MacroCallerWarning(int count) =>
+        $"{count} shapes or controls on the kept sheets {MacroCallerWarningPhrase}, which were in the removed VBA project.";
+
+    internal static string CustomUiWarning() =>
+        $"The workbook's {CustomUiWarningPhrase} was kept, but its buttons that call macros no longer work without the removed VBA project.";
 
     /// <summary>
     /// Deletes the package thumbnail, which pictures the source's first sheet, a removed one
@@ -259,7 +308,15 @@ public static class SheetExtractionEngine
     /// Kept formulas outside the cells (conditional formats, data validations, and the like) that
     /// call INDIRECT or another sheet-dependent function; they stay, so their targets are not checked.
     /// </param>
-    internal sealed record SheetExtractionReport(SheetExtractionChanges Changes, IReadOnlyList<string> Warnings, int IndirectLocations = 0);
+    /// <param name="UserFunctionLocations">
+    /// Kept formulas outside the cells that call a function the removed VBA project may define;
+    /// they cannot be frozen, so they stay.
+    /// </param>
+    internal sealed record SheetExtractionReport(
+        SheetExtractionChanges Changes,
+        IReadOnlyList<string> Warnings,
+        int IndirectLocations = 0,
+        int UserFunctionLocations = 0);
 
     /// <summary>
     /// Sheet extraction as a pipeline operation. The selection and taint model, the request and
@@ -274,26 +331,35 @@ public static class SheetExtractionEngine
         public SheetExtractionReport Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
             SheetExtractionReport report = file.Format == WorkbookFormat.Binary
-                ? XlsbSheetExtractor.Transform(file, request.SheetNames, cancellationToken)
-                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(file, request.SheetNames, cancellationToken));
-            return report.IndirectLocations > 0
-                ? report with { Warnings = Array.AsReadOnly([.. report.Warnings, IndirectLocationWarning(report.IndirectLocations)]) }
-                : report;
+                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeepVbaProject, cancellationToken)
+                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(file, request.SheetNames, request.KeepVbaProject, cancellationToken));
+            List<string> warnings = [.. report.Warnings];
+            if (report.IndirectLocations > 0)
+            {
+                warnings.Add(IndirectLocationWarning(report.IndirectLocations));
+            }
+
+            if (report.UserFunctionLocations > 0)
+            {
+                warnings.Add(UserFunctionLocationWarning(report.UserFunctionLocations));
+            }
+
+            return report with { Warnings = warnings.AsReadOnly() };
         }
 
         public void Verify(WorkbookFile file, SheetExtractionReport changes, CancellationToken cancellationToken)
         {
-            if (file.Format == WorkbookFormat.Binary)
-            {
-                XlsbExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, changes.Changes, cancellationToken);
-                return;
-            }
+            bool removedVbaProject = file.Format == WorkbookFormat.Binary
+                ? XlsbExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, request.KeepVbaProject, changes.Changes, cancellationToken)
+                : DescribingMalformedPackage(() =>
+                    OpenXmlExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, request.KeepVbaProject, cancellationToken));
 
-            DescribingMalformedPackage(() =>
+            // The JSON result reports this flag, so it is checked like the counts the verifiers check.
+            if (removedVbaProject != changes.Changes.RemovedVbaProject)
             {
-                OpenXmlExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, cancellationToken);
-                return changes;
-            });
+                throw new ExtractVerificationException(
+                    $"The VBA project was {(removedVbaProject ? string.Empty : "not ")}removed, but the extraction reported otherwise.");
+            }
         }
 
         // System.IO.Packaging reports a malformed relationship target, such as one
