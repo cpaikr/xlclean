@@ -340,6 +340,15 @@ internal static class OpenXmlExtractVerifier
                 XElement[] sourceCells = [.. sourceRow.Elements(Main + "c")];
                 XElement[] keptCells = [.. sourceCells.Where(cell => range.Contains(row, CellColumn(cell, row, output.Name)))];
                 cells.Findings.RemovedCells += sourceCells.Length - keptCells.Length;
+
+                // A deleted array anchor whose range reaches inside, or cannot be read, counts as
+                // frozen: a spill reference to it must not survive.
+                foreach (XElement deleted in sourceCells.Except(keptCells))
+                {
+                    XElement? formula = deleted.Element(Main + "f");
+                    cells.Findings.FrozeArrayAnchor |= formula is not null && (string?)formula.Attribute("t") == "array" &&
+                        !(CellArea.TryParse((string?)formula.Attribute("ref"), out CellArea? array) && !range.Intersects(array!));
+                }
                 if (row < range.FirstRow || row > range.LastRow)
                 {
                     continue;

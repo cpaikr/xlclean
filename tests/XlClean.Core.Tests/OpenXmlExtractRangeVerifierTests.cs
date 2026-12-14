@@ -268,6 +268,39 @@ public sealed class OpenXmlExtractRangeVerifierTests
         StringAssert.Contains(exception.Message, "A range is given for sheet 'Gone', which the output does not keep");
     }
 
+    [TestMethod]
+    public void RejectsASpillUserKeptAfterAnArrayAnchorWasDeleted()
+    {
+        // The array at A4:B6 is anchored outside B2:D5 but reaches into it, so deleting its anchor
+        // counts as freezing it, and the engine freezes every kept formula that uses the spill
+        // operator. The output gets one back, unchanged from the source.
+        string arraySource = Path.Combine(testDirectory, "Array.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet(
+                "Data",
+                """<row r="2"><c r="B2"><v>1</v></c><c r="C2"><v>2</v></c></row>""" +
+                """<row r="4"><c r="A4"><f t="array" ref="A4:B6">B2:C4</f><v>1</v></c><c r="C4"><f>SUM(_xlfn.ANCHORARRAY(C2))</f><v>1</v></c></row>""")
+            .Sheet("Other", """<row r="1"><c r="A1"><v>1</v></c></row>""")
+            .Save(arraySource);
+        SheetExtractionFileResult result = SheetExtractionEngine
+            .ExtractAsync(new SheetExtractionRequest([arraySource], Path.Combine(testDirectory, "array-out"), KeptSheets) { KeptRanges = KeptRanges })
+            .GetAwaiter()
+            .GetResult()
+            .Files
+            .Single();
+        Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+        Assert.AreEqual(1, result.Changes!.FrozenFormulas);
+        string arrayOutput = Path.Combine(testDirectory, "ArrayOutput.xlsx");
+        File.Copy(result.OutputPath!, arrayOutput);
+        string xml = ReadPart(arrayOutput, WorksheetUri(0));
+        Assert.Contains("""<c r="C4"><v>1</v></c>""", xml, xml);
+        ReplacePart(arrayOutput, WorksheetUri(0), xml.Replace("""<c r="C4"><v>1</v></c>""", """<c r="C4"><f>SUM(_xlfn.ANCHORARRAY(C2))</f><v>1</v></c>""", StringComparison.Ordinal));
+
+        ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
+            () => OpenXmlExtractVerifier.Verify(arraySource, arrayOutput, KeptSheets, KeptRanges, keepVbaProject: false, CancellationToken.None));
+        StringAssert.Contains(exception.Message, "uses the spill operator, but an array formula was frozen");
+    }
+
     private SheetExtractionEngine.ExtractVerification Verify(IReadOnlyDictionary<string, CellArea> ranges) =>
         OpenXmlExtractVerifier.Verify(source, output, KeptSheets, ranges, keepVbaProject: false, CancellationToken.None);
 
