@@ -22,7 +22,8 @@ using System.Xml.Linq;
 /// <c>extLst</c>, and every relationship of its part must be one this class classifies as
 /// carrying no cell position or handles as above; anything else fails the file. The views, column
 /// definitions, print setup, protection, page breaks, ignored-error ranges, and protected ranges
-/// stay unchanged, as the design decides.
+/// stay unchanged, as the design decides. So do the header and footer pictures of the legacy
+/// drawing that <c>legacyDrawingHF</c> names, which sit on the printed page, not on cells.
 /// </para>
 /// <para>
 /// The transform applies these rules and the verifier reads the output's positions with the same
@@ -357,6 +358,7 @@ internal static class OpenXmlKeptRange
     {
         ArgumentNullException.ThrowIfNull(sheetPart);
         ArgumentNullException.ThrowIfNull(range);
+        HashSet<string>? headerFooterDrawings = null;
         foreach (PackageRelationship relationship in sheetPart.GetRelationships())
         {
             if (IsPositionFreeRelationship(relationship.RelationshipType))
@@ -367,6 +369,11 @@ internal static class OpenXmlKeptRange
             PackagePart part = RelatedPart(sheetPart, relationship, sheetName);
             switch (relationship.RelationshipType)
             {
+                case RelationshipNamespace + "/vmlDrawing"
+                    when (headerFooterDrawings ??= HeaderFooterDrawingIds(sheetPart)).Contains(relationship.Id):
+                    CheckLegacyDrawing(part, range, sheetName, headerFooter: true);
+                    break;
+
                 case RelationshipNamespace + "/table":
                     XElement table = Load(part);
                     RequireInside("table", ParseArea(table, (string?)table.Attribute("ref"), sheetName), range, sheetName);
@@ -415,7 +422,7 @@ internal static class OpenXmlKeptRange
                 return true;
 
             case RelationshipNamespace + "/vmlDrawing":
-                CheckLegacyDrawing(part, range, sheetName);
+                CheckLegacyDrawing(part, range, sheetName, headerFooter: false);
                 return true;
 
             case ThreadedCommentRelationship:
@@ -620,10 +627,50 @@ internal static class OpenXmlKeptRange
         }
     }
 
+    // The relationship ids the worksheet's legacyDrawingHF elements name. That legacy drawing holds
+    // the header and footer pictures, which are placed on the printed page, not on cells.
+    private static HashSet<string> HeaderFooterDrawingIds(PackagePart sheetPart)
+    {
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        using Stream stream = sheetPart.GetStream(FileMode.Open, FileAccess.Read);
+        using XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings);
+        reader.MoveToContent();
+        if (!reader.Read())
+        {
+            return ids;
+        }
+
+        while (!reader.EOF)
+        {
+            if (reader.NodeType != XmlNodeType.Element || reader.Depth != 1)
+            {
+                reader.Read();
+            }
+            else if (reader.LocalName == "legacyDrawingHF" && reader.NamespaceURI == Main.NamespaceName)
+            {
+                if (reader.GetAttribute("id", RelationshipNamespace) is { Length: > 0 } id)
+                {
+                    ids.Add(id);
+                }
+
+                reader.Skip();
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        return ids;
+    }
+
     // A note is placed by its cell; any other shape (a form control) by its anchor, which lists
     // left column, offset, top row, offset, right column, offset, bottom row, offset, zero-based.
-    // A shape without client data has no cell position this tool can read.
-    private static void CheckLegacyDrawing(PackagePart part, CellArea range, string sheetName)
+    // A shape without client data has no cell position this tool can read, so it fails, except a
+    // header or footer picture in the drawing legacyDrawingHF names: Excel writes those without
+    // client data, with the shape id naming the page position (LH, CF, RHFIRST, CFEVEN, ...).
+    // Any shape there with client data is still placed by it.
+    private static void CheckLegacyDrawing(PackagePart part, CellArea range, string sheetName, bool headerFooter)
     {
         XElement drawing;
         try
@@ -641,7 +688,13 @@ internal static class OpenXmlKeptRange
             element.Name.Namespace == VmlNamespace &&
             element.Name.LocalName is "shape" or "rect" or "roundrect" or "oval" or "line" or "polyline" or "arc" or "curve" or "image"))
         {
-            XElement data = shape.Element(x + "ClientData") ??
+            XElement? clientData = shape.Element(x + "ClientData");
+            if (clientData is null && headerFooter && IsHeaderFooterShapeId((string?)shape.Attribute("id")))
+            {
+                continue;
+            }
+
+            XElement data = clientData ??
                 throw ExtractFailureException.Unsupported($"Sheet '{sheetName}' has a legacy drawing shape that is not placed on its cells.");
             if (string.Equals((string?)data.Attribute("ObjectType"), "Note", StringComparison.OrdinalIgnoreCase))
             {
@@ -668,6 +721,13 @@ internal static class OpenXmlKeptRange
             RequireInside("control", new CellArea(anchor[2] + 1, anchor[0] + 1, anchor[6] + 1, anchor[4] + 1), range, sheetName);
         }
     }
+
+    // L, C, or R; H or F; and nothing, FIRST, or EVEN for the first-page and even-page variants.
+    private static bool IsHeaderFooterShapeId(string? id) =>
+        id is { Length: >= 2 } &&
+        id[0] is 'L' or 'C' or 'R' &&
+        id[1] is 'H' or 'F' &&
+        id[2..] is "" or "FIRST" or "EVEN";
 
     // A from/to pair of zero-based column and row elements, in whichever namespace the anchor uses.
     private static CellArea AnchorArea(XElement? from, XElement? to, string sheetName)
