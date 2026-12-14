@@ -283,8 +283,42 @@ internal sealed class ExtractTaintModel
     public int? FindSheet(string name) =>
         sheetPositions.TryGetValue(name, out int position) ? position : null;
 
-    /// <summary>Gets a value indicating whether a defined name or table has this name.</summary>
-    public bool HasNameOrTable(string name) => namesByName.ContainsKey(name) || tables.ContainsKey(name);
+    /// <summary>
+    /// What a pivot cache source given by name reads: a table, or the defined name Excel resolves
+    /// in the scope of <paramref name="sheet"/> (the sheet of a local name, written beside it), or
+    /// a workbook-level name without one. The sheet, when given, counts too.
+    /// </summary>
+    /// <returns>
+    /// False, adding nothing, when the name resolves to nothing: the caller reports the source as
+    /// unreadable, so a cache that would point at a missing name fails.
+    /// </returns>
+    public bool AddNamedSource(FormulaReferences.Builder references, string? sheet, string name)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        ArgumentNullException.ThrowIfNull(name);
+        NameReference reference = new(sheet, name);
+        bool definedName = ResolveName(reference, contextSheet: null) is not null;
+        if (!definedName && !tables.ContainsKey(name))
+        {
+            return false;
+        }
+
+        if (sheet is not null)
+        {
+            references.AddSheet(new SheetSpan(sheet, null));
+        }
+
+        if (definedName)
+        {
+            references.AddName(reference);
+        }
+        else
+        {
+            references.AddTable(name);
+        }
+
+        return true;
+    }
 
     /// <summary>Finds the workbook position of the sheet that holds a table, by table name.</summary>
     public int? FindTable(string name) => tables.TryGetValue(name, out int sheet) ? sheet : null;

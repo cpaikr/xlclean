@@ -586,32 +586,21 @@ internal static class OpenXmlFormulaLocations
                 references.MarkExternal();
                 described.Add("another workbook");
             }
+            else if ((string?)range.Attribute("name") is { } name && (range.Attribute("ref") is null || range.Attribute("sheet") is null))
+            {
+                // A named source may carry the sheet of a local name ([MS-OI29500] worksheetSource);
+                // the name decides, read in that sheet's scope, as .xlsb does.
+                if (!model.AddNamedSource(references, (string?)range.Attribute("sheet"), name))
+                {
+                    return (name, FormulaReferences.Unreadable);
+                }
+
+                described.Add(name);
+            }
             else if ((string?)range.Attribute("sheet") is { } sheet)
             {
-                // A named source may carry the sheet of a local name ([MS-OI29500] worksheetSource),
-                // so the name is read in that sheet's scope, as .xlsb does, and the sheet still
-                // counts. Without a limited sheet only the sheet decides, as before.
-                if (range.Attribute("ref") is null && (string?)range.Attribute("name") is { } name && model.HasLimitedSheets)
-                {
-                    if (!model.HasNameOrTable(name))
-                    {
-                        return (name, FormulaReferences.Unreadable);
-                    }
-
-                    references.AddSheet(new SheetSpan(sheet, null));
-                    references.AddName(new NameReference(sheet, name));
-                    described.Add(name);
-                }
-                else
-                {
-                    AddSheetRange(references, sheet, (string?)range.Attribute("ref"));
-                    described.Add($"{sheet}!{(string?)range.Attribute("ref")}");
-                }
-            }
-            else if ((string?)range.Attribute("name") is { } name && model.HasNameOrTable(name))
-            {
-                references.AddName(new NameReference(null, name));
-                described.Add(name);
+                AddSheetRange(references, sheet, (string?)range.Attribute("ref"));
+                described.Add($"{sheet}!{(string?)range.Attribute("ref")}");
             }
             else
             {

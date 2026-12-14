@@ -121,14 +121,10 @@ internal static class XlsbPivotTables
         if (named)
         {
             string name = record.ReadWideString(offset, out _) ?? string.Empty;
-            if (!model.HasNameOrTable(name))
-            {
-                return (name, FormulaReferences.Unreadable);
-            }
-
             FormulaReferences.Builder builder = new();
-            builder.AddName(new NameReference(sheet, name));
-            return (name, builder.Build());
+            return model.AddNamedSource(builder, sheet, name)
+                ? (name, builder.Build())
+                : (name, FormulaReferences.Unreadable);
         }
 
         if (sheet is null)

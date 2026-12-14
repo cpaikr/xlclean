@@ -774,6 +774,36 @@ public sealed class XlsbSheetExtractionTests
     }
 
     [TestMethod]
+    [DataRow("Calc", "BName_Kept", true, DisplayName = "kept name")]
+    [DataRow("Calc", "LocalOnCalc", true, DisplayName = "local name of the kept sheet")]
+    [DataRow("Calc", "CalcTable", true, DisplayName = "table on the kept sheet")]
+    [DataRow("Calc", "AName_Removed", false, DisplayName = "name reading a removed sheet")]
+    [DataRow("Calc", "CName_UsesTainted", false, DisplayName = "name reading a tainted name")]
+    [DataRow("Calc", "DataTable", false, DisplayName = "table on a removed sheet")]
+    [DataRow("Data", "LocalOnData", false, DisplayName = "local name of a removed sheet")]
+    public async Task KeptPivotTableWhoseCacheNamesItsSourceBesideASheetFollowsTheName(string sheet, string name, bool succeeds)
+    {
+        // Calc's cache made a named source with fLoadSheet (BrtBeginPCDSRange 2.4.167): flags,
+        // then sheetName and namedRange as XLWideStrings.
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        string cache = PivotCacheOf(input, "Calc");
+        Edit(input, cache, records => records.Select(record => record.Type == XlsbExtractRecords.BeginPcdSRange
+            ? new Biff12Record(record.Type, [0x01, 0x00, 0x02, .. WideString(sheet), .. WideString(name)])
+            : record));
+
+        if (succeeds)
+        {
+            SheetExtractionFileResult result = await ExtractSingle(input, "Summary", "Calc");
+            Assert.IsTrue(result.Succeeded, result.ErrorMessage);
+            Assert.IsTrue(PartExists(result.OutputPath!, cache));
+        }
+        else
+        {
+            await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "pivot table", "Summary", "Calc");
+        }
+    }
+
+    [TestMethod]
     public async Task TablesSharingAnIdentifierAreAnInvalidWorkbook()
     {
         string input = Copy("ExtractMain.xlsb", testDirectory);
@@ -808,6 +838,9 @@ public sealed class XlsbSheetExtractionTests
             .Single();
         return XlsbPackage.GetRelatedParts(pivotTable, XlsbExtractWorkbook.PivotCacheDefinitionRelationship).Single().Uri.OriginalString;
     }
+
+    private static byte[] WideString(string value) =>
+        [.. BitConverter.GetBytes((uint)value.Length), .. System.Text.Encoding.Unicode.GetBytes(value)];
 
     private static byte[] Hex(string hex) => Convert.FromHexString(hex.Replace(" ", string.Empty, StringComparison.Ordinal));
 

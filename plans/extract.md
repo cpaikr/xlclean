@@ -208,7 +208,10 @@ validation formulas, sparkline ranges, chart and chartEx formulas in the
 sheet's drawings, pivot-chart sources, shape text links, linked pictures
 (`a14:cameraTool` ranges and VML `FmlaPict`), form-control links (control
 properties and legacy VML), and a pivot table whose cache source is a removed
-sheet, another workbook, or a tainted name. Also: slicer or timeline caches
+sheet, another workbook, or a tainted name. A cache source given by name (a
+defined name or a table, with or without the sheet of a local name beside
+it) is judged by what that name resolves to, with or without `--range`; a
+name that resolves to nothing fails too. Also: slicer or timeline caches
 anywhere in the workbook; a Power Pivot data model; pivot tables the
 workbook owns outside its sheets (a workbook pivot-table relationship or
 x15 `pivotTableReference`, [MS-XLSX] CT_PivotTableReference), checked before

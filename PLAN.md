@@ -367,6 +367,11 @@ files, without modifying source workbooks or overwriting earlier outputs.
   cell), 30 `.xlsx` and 28 `.xlsb` outputs, all without a repair, a changed
   value, or a cell outside the range. The eight expected failures published
   nothing; two of them are `.xlsb` only (cell watch and scenario records).
+- Named pivot cache sources (2026-12-14, branch
+  `fix/extract-pivot-named-source`): 1058 tests pass (Core 860, CLI 117, App
+  41, Update 40); a kept `.xlsx` pivot table whose cache names a sheet and a
+  name or table that reads a removed sheet now fails without `--range` too,
+  as [the plan](plans/extract.md#what-fails-the-file) says.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
