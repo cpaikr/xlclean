@@ -444,6 +444,34 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("", true, DisplayName = "current layout")]
+    [DataRow(" gridDropZones=\"1\"", false, DisplayName = "classic layout")]
+    public async Task AClassicPivotTableKeepsItsPageRowInsideTheRange(string layout, bool succeeds)
+    {
+        // A body at C4:D5 without page fields; the classic layout's page row is C2:D2.
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        string pivot = PivotTable("Pivot", 1)
+            .Replace("<location ref=\"C1:D3\"", "<location ref=\"C4:D5\"", StringComparison.Ordinal)
+            .Replace(" dataCaption=", layout + " dataCaption=", StringComparison.Ordinal);
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid())
+            .SheetPart("Data", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", pivot, "rIdPivot")
+            .WorkbookPart(
+                PivotCacheRelationship,
+                PivotCacheContentType,
+                "/xl/pivotCache/pivotCacheDefinition1.xml",
+                PivotCache("Data").Replace("ref=\"A1:A2\"", "ref=\"A3:A4\"", StringComparison.Ordinal),
+                "rIdCache1")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/></pivotCaches>""")
+            .Save(input);
+        LinkPivotTables(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", "A3:D5"));
+
+        AssertOutcome(result, succeeds, "pivot table at C2:D5");
+    }
+
+    [TestMethod]
     public async Task ARelationshipThisToolCannotPlaceFails()
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");

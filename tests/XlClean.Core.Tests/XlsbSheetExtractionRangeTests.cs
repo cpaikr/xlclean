@@ -268,6 +268,46 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow(1u, 2u, true, "C1:F6", "", DisplayName = "page fields inside")]
+    [DataRow(1u, 2u, true, "C2:F6", "pivot table at C1:D6", DisplayName = "page fields outside")]
+    [DataRow(0u, 0u, false, "C1:F6", "", DisplayName = "classic layout, page row inside")]
+    [DataRow(0u, 0u, false, "C3:F6", "pivot table at C1:D6", DisplayName = "classic layout, page row outside")]
+    public async Task APivotTablesPageAreaMustBeInsideTheRange(uint pageRows, uint pageColumns, bool newDropZones, string area, string failure)
+    {
+        // Pivot's body is C3:D6. One page row of two page columns is C1:D1; ccolPage counts
+        // columns, not fields. In the classic layout (fNewDropZones clear) a pivot table without
+        // page fields has its page row two rows above the body, C1:D1 too.
+        string input = Copy(Content + ".xlsb", testDirectory);
+        Edit(input, "/xl/pivotTables/pivotTable1.bin", records =>
+        {
+            int location = records.FindIndex(record => record.Type == XlsbExtractRecords.BeginPivotLocation);
+            byte[] data = (byte[])records[location].Data.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(28), pageRows);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(32), pageColumns);
+            records[location] = new Biff12Record(records[location].Type, data);
+
+            int view = records.FindIndex(record => record.Type == XlsbExtractRecords.BeginSXView);
+            data = (byte[])records[view].Data.Clone();
+            data[8] = (byte)(newDropZones ? data[8] | 0x10 : data[8] & ~0x10);
+            records[view] = new Biff12Record(records[view].Type, data);
+            return records;
+        });
+
+        SheetExtractionFileResult result = await Extract(input, ["Pivot", "Other"], ("Pivot", area));
+
+        if (failure.Length == 0)
+        {
+            Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+        }
+        else
+        {
+            Assert.AreEqual(WorkbookFailureKind.UnsupportedWorkbookContent, result.FailureKind, result.ErrorMessage);
+            StringAssert.Contains(result.ErrorMessage, failure);
+            Assert.IsNull(result.OutputPath);
+        }
+    }
+
+    [TestMethod]
     [DataRow(Range, "Data,Other,What,Shared", "Data!B2:F12", "", false, DisplayName = "Data, stored differently")]
     [DataRow(Range, "Data,Other", "Data!A:C", "", false, DisplayName = "whole columns, stored differently")]
     [DataRow(Range, "Data", "Data!H1:H5", "", true, DisplayName = "no cell left")]

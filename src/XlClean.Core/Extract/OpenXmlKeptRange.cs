@@ -581,22 +581,18 @@ internal static class OpenXmlKeptRange
     }
 
     // A pivot table's page fields sit above its body, one blank row apart, two cells wide each with
-    // a gap column between groups. The area is widened to cover them, which only fails more.
+    // a gap column between groups. The area is widened to cover them, which only fails more. In
+    // the classic layout (gridDropZones, the .xlsx form of a clear fNewDropZones in .xlsb) a pivot
+    // table without page fields still has a page row two rows above its body ([MS-XLSB] 2.2.5.3.8.1).
     private static CellArea PivotTableArea(XElement pivotTable, string sheetName)
     {
         XElement location = pivotTable.Element(Main + "location") ??
             throw ExtractFailureException.Unsupported($"Sheet '{sheetName}' has a pivot table without a location.");
-        return PivotTableArea(
-            ParseArea(location, (string?)location.Attribute("ref"), sheetName),
-            (int?)location.Attribute("rowPageCount") ?? 0,
-            (int?)location.Attribute("colPageCount") ?? 0);
-    }
-
-    /// <summary>The cells a pivot table with this body and these page-field counts covers, page fields included.</summary>
-    public static CellArea PivotTableArea(CellArea body, int pageRows, int pageColumns)
-    {
-        ArgumentNullException.ThrowIfNull(body);
-        if (pageRows <= 0 && pageColumns <= 0)
+        CellArea body = ParseArea(location, (string?)location.Attribute("ref"), sheetName);
+        int pageRows = (int?)location.Attribute("rowPageCount") ?? 0;
+        int pageColumns = (int?)location.Attribute("colPageCount") ?? 0;
+        bool pageFields = pageRows > 0 || pageColumns > 0;
+        if (!pageFields && !((bool?)pivotTable.Attribute("gridDropZones") ?? false))
         {
             return body;
         }
@@ -605,7 +601,7 @@ internal static class OpenXmlKeptRange
             Math.Max(1, body.FirstRow - Math.Max(pageRows, 1) - 1),
             body.FirstColumn,
             body.LastRow,
-            Math.Min(CellArea.MaximumColumn, Math.Max(body.LastColumn, body.FirstColumn + (3 * Math.Max(pageColumns, 1)))));
+            pageFields ? Math.Min(CellArea.MaximumColumn, Math.Max(body.LastColumn, body.FirstColumn + (3 * Math.Max(pageColumns, 1)))) : body.LastColumn);
     }
 
     // A two-cell anchor names its corner cells. A one-cell anchor's size and an absolute anchor's

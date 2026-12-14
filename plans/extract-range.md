@@ -282,8 +282,12 @@ the code. All of them freeze or fail more, never less.
   only in conditional formats and validations), and a plain PtgRef or PtgArea
   with a relative coordinate in a shared, conditional-format, or validation
   formula.
-- **Pivot tables**: the location is widened to cover page fields above the
-  body (rows) and beside it (columns), which only fails more.
+- **Pivot tables**: the location is widened to cover the page area above the
+  body. `.xlsb` takes its rows and columns from `crwPage` and `ccolPage`, as
+  [MS-XLSB] places it; `.xlsx` counts page fields, so it allows three columns
+  per field, which only fails more. In the classic layout (`gridDropZones`,
+  or `fNewDropZones` clear in `.xlsb`) a pivot table without page fields
+  still needs the page row two rows above its body.
 - **Hyperlinks to deleted cells** of a kept sheet get their own warning
   (`SheetExtractionEngine.HyperlinkOutsideRangeWarningPhrase`, "point to
   cells outside the kept ranges"); the removed-sheet warning counts only
@@ -319,7 +323,8 @@ the code. All of them freeze or fail more, never less.
 - Which cell anchors the relative references of a conditional format or a
   validation with several areas. The rule above is safe under either answer.
 - `.xlsb` layouts read from [MS-XLSB] alone, which no Excel-saved fixture
-  holds: the page-field counts of BrtBeginSXLocation, BrtDValList, a bare
+  holds: the page-field counts of BrtBeginSXLocation and the classic-layout
+  page row (also not seen in `.xlsx`), BrtDValList, a bare
   BrtUid, lists of several rectangles, PtgAreaN, and PtgRef3d and PtgArea3d
   in shared formulas. The rest of the position-bearing layouts are confirmed
   by the `ExtractRange` and `ExtractRangeContent` fixtures, and a row-input

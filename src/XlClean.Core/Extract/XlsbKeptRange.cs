@@ -525,16 +525,7 @@ internal static class XlsbKeptRange
                     break;
 
                 case XlsbExtractWorkbook.PivotTableRelationship:
-                    // BrtBeginSXLocation (2.4.267): rfxGeom (16), rwFirstHead, rwFirstData,
-                    // colFirstData, crwPage, ccolPage (4 each). The page-field counts are spec
-                    // only (zero in the fixture); a count past the sheet reaches its edge.
-                    Biff12Record location = Single(part, XlsbExtractRecords.BeginPivotLocation, cancellationToken);
-                    location.RequireLength(36);
-                    CellArea pivot = OpenXmlKeptRange.PivotTableArea(
-                        XlsbExtractRecords.Rectangle(location, 0),
-                        (int)Math.Min(location.ReadUInt32(28), CellArea.MaximumRow),
-                        (int)Math.Min(location.ReadUInt32(32), CellArea.MaximumColumn));
-                    OpenXmlKeptRange.RequireInside("pivot table", pivot, range, sheetName);
+                    OpenXmlKeptRange.RequireInside("pivot table", PivotTableArea(part, cancellationToken), range, sheetName);
                     break;
 
                 case OpenXmlExtractWorkbook.RelationshipNamespace + "/comments"
@@ -693,8 +684,42 @@ internal static class XlsbKeptRange
         return areas.Count > 0 ? areas : throw new InvalidDataException($"Binary workbook record {record.Type} has no cell list.");
     }
 
+    // The pivot table report, body and page area ([MS-XLSB] 2.2.5.3.8.1). BrtBeginSXLocation
+    // (2.4.267): rfxGeom (16), the body; rwFirstHead, rwFirstData, colFirstData, crwPage, ccolPage
+    // (4 each), the page area's rows and columns. The page area runs from row rwFirst - crwPage - 1
+    // to rwFirst - 2 and from column colFirst to colFirst + ccolPage - 1. Without page fields it is
+    // row rwFirst - 2 across the body when fNewDropZones in BrtBeginSXView (2.4.278: bit 4 of byte
+    // 8) is clear, the classic layout, and nothing when it is set. Page columns without page rows
+    // are read as one row, and a count past the sheet reaches its edge; both only fail more. The
+    // page-field counts and the classic layout are spec only (the fixture has neither).
+    private static CellArea PivotTableArea(PackagePart part, CancellationToken cancellationToken)
+    {
+        Biff12Record[] records = [.. XlsbPackage.ReadRecords(part, cancellationToken)
+            .Where(record => record.Type is XlsbExtractRecords.BeginPivotLocation or XlsbExtractRecords.BeginSXView)];
+        Biff12Record location = Single(records, part, XlsbExtractRecords.BeginPivotLocation);
+        Biff12Record view = Single(records, part, XlsbExtractRecords.BeginSXView);
+        location.RequireLength(36);
+        view.RequireLength(9);
+        CellArea body = XlsbExtractRecords.Rectangle(location, 0);
+        long pageRows = location.ReadUInt32(28);
+        long pageColumns = location.ReadUInt32(32);
+        if (pageRows == 0 && pageColumns == 0 && (view.Data[8] & 0x10) != 0)
+        {
+            return body;
+        }
+
+        return new CellArea(
+            (int)Math.Max(1, body.FirstRow - Math.Max(pageRows, 1) - 1),
+            body.FirstColumn,
+            body.LastRow,
+            (int)Math.Min(CellArea.MaximumColumn, Math.Max(body.LastColumn, body.FirstColumn + pageColumns - 1)));
+    }
+
     private static Biff12Record Single(PackagePart part, int type, CancellationToken cancellationToken) =>
-        XlsbPackage.ReadAllRecords(part, cancellationToken).Where(record => record.Type == type).ToArray() is [Biff12Record record]
+        Single(XlsbPackage.ReadRecords(part, cancellationToken).Where(record => record.Type == type), part, type);
+
+    private static Biff12Record Single(IEnumerable<Biff12Record> records, PackagePart part, int type) =>
+        records.Where(record => record.Type == type).ToArray() is [Biff12Record record]
             ? record
             : throw new InvalidDataException($"Part '{part.Uri}' does not have exactly one binary record {type}.");
 
