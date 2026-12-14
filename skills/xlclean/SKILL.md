@@ -80,12 +80,15 @@ or a failure to start.
   sheet, written `Sheet!A1:F200`, `Sheet!A:C`, or `Sheet!1:10` without `$`.
   Kept cells stay at their addresses (nothing moves to `A1`). Any formula
   that may read a deleted cell becomes its saved value, including whole-column
-  references the range does not fully cover and every `OFFSET` while a range
-  is set; names that read outside or hold relative references to the sheet
-  are deleted. Tables, pivot tables, charts, pictures, comments, controls, and
-  merged cells that lie outside or cross the range are not removed: the file
-  fails instead. Do not widen the range on your own; widening changes what is
-  shared.
+  references the range does not fully cover and, on every kept sheet while a
+  range is set, every call to `OFFSET`, `SUMIF`, `AVERAGEIF`, `LOOKUP`,
+  `CELL`, `ABSREF`, `ACTIVE.CELL`, or `SELECTION`, whose reads are not all
+  written in their arguments. Names that read outside, call those functions,
+  hold relative references to a limited sheet, or hold references without a
+  sheet (`A1`, `!A1`) are deleted. Tables, pivot tables, charts, pictures,
+  comments, controls, and merged cells that lie outside or cross the range
+  are not removed: the file fails instead. Do not widen the range on your
+  own; widening changes what is shared.
 - **Nothing is overwritten.** Sources stay unchanged and outputs never replace
   an existing file, so the output name is not predictable. Read each `output`
   path from the result.
@@ -124,14 +127,19 @@ Read each file's `changes` before reporting success:
   removed sheets; `removedVbaProject` is true when the source's VBA project
   was removed. Warnings count formulas frozen for `INDIRECT` or for calling
   functions of the removed project, such formulas left in conditional
-  formats or validations, hyperlinks that now lead nowhere, and shapes or
-  controls whose macros went with the project; they
+  formats or validations, hyperlinks to removed sheets that now lead nowhere,
+  hyperlinks to cells a `--range` deleted (a separate warning: "point to
+  cells outside the kept ranges"), and shapes or controls whose macros went
+  with the project; they
   also flag a removed project, a custom ribbon whose macro buttons no longer
   work, and a project kept with `--keep-vba` that was not checked.
   With `--range`, `keptRanges` lists each limited sheet and its range as
   stored (`A:C` reads `A1:C1048576`) and `removedCells` counts the cells
   deleted; both are `[]` and `0` without a range. A higher `frozenFormulas`
-  than a whole-sheet run is expected: those formulas read deleted cells.
+  than a whole-sheet run is expected: those formulas may read deleted cells.
+  With a range, an `INDIRECT` warning about conditional formats or
+  validations also means those formulas may read a deleted cell: tell the
+  user to check them, since the tool cannot.
 
 ## Finish the task
 

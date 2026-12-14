@@ -93,7 +93,8 @@ sheet:
   chart, sparkline, linked picture, control, or pivot cache source reads
   deleted cells. Offer a wider range, or repointing or deleting the item.
 - "does not keep within a range", "cannot place within its kept range", "not
-  placed on its cells", or a drawing anchored without cells
+  placed on its cells", "among its rows and cells", or a drawing anchored
+  without cells
   (`oneCellAnchor`, `absoluteAnchor`): content the tool cannot position on the
   grid. Offer running without `--range` for
   that sheet, or removing the content in Excel.
