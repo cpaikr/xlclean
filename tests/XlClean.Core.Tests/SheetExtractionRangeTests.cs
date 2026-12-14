@@ -349,6 +349,81 @@ public sealed class SheetExtractionRangeTests
     }
 
     [TestMethod]
+    [DataRow("C3", true, DisplayName = "inside")]
+    [DataRow("E3", false, DisplayName = "outside")]
+    public async Task AThreadedCommentMustBeInsideTheRange(string reference, bool succeeds)
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid())
+            .SheetPart(
+                "Data",
+                "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment",
+                "application/vnd.ms-excel.threadedcomments+xml",
+                "/xl/threadedComments/threadedComment1.xml",
+                $$"""<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"><threadedComment ref="{{reference}}" dT="2026-12-14T00:00:00.00" personId="{00000000-0000-0000-0000-000000000001}" id="{00000000-0000-0000-0000-000000000002}"><text>note</text></threadedComment></ThreadedComments>""",
+                "rIdThreaded")
+            .Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertOutcome(result, succeeds, $"threaded comment at {reference}:{reference}");
+    }
+
+    [TestMethod]
+    [DataRow("controls", 1, 1, 3, 4, true, DisplayName = "control inside")]
+    [DataRow("controls", 1, 1, 5, 4, false, DisplayName = "control crossing")]
+    [DataRow("oleObjects", 1, 1, 3, 4, true, DisplayName = "OLE object inside")]
+    [DataRow("oleObjects", 6, 6, 7, 7, false, DisplayName = "OLE object outside")]
+    [DataRow("alternate", 1, 1, 3, 4, true, DisplayName = "wrapped control inside")]
+    [DataRow("alternate", 0, 0, 2, 2, false, DisplayName = "wrapped control crossing")]
+    public async Task AControlOrOleObjectAnchorMustBeInsideTheRange(string wrapper, int firstColumn, int firstRow, int lastColumn, int lastRow, bool succeeds)
+    {
+        string anchor = $"<anchor moveWithCells=\"1\"><from><xdr:col>{firstColumn}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{firstRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></from>" +
+            $"<to><xdr:col>{lastColumn}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{lastRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor>";
+        string control = $"""<controls><control shapeId="1025" name="Box"><controlPr defaultSize="0">{anchor}</controlPr></control></controls>""";
+        string content = wrapper switch
+        {
+            "controls" => control,
+            "oleObjects" => $"""<oleObjects><oleObject progId="Package" shapeId="1026"><objectPr defaultSize="0">{anchor}</objectPr></oleObject></oleObjects>""",
+            _ => $"""<mc:AlternateContent xmlns:mc="{Mc}"><mc:Choice Requires="x14">{control}</mc:Choice></mc:AlternateContent>""",
+        };
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid(), content.Replace("<anchor ", $"<anchor xmlns:xdr=\"{Xdr}\" ", StringComparison.Ordinal))
+            .Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertOutcome(result, succeeds, "control or OLE object");
+    }
+
+    [TestMethod]
+    [DataRow("legacyDrawingHF", "CH", "", true, "", DisplayName = "header picture")]
+    [DataRow("legacyDrawingHF", "RFEVEN", "", true, "", DisplayName = "even-page footer picture")]
+    [DataRow("legacyDrawingHF", "Picture1", "", false, "not placed on its cells", DisplayName = "unnamed shape in the header drawing")]
+    [DataRow("legacyDrawingHF", "CH", "<x:ClientData ObjectType=\"Button\"><x:Anchor>0, 0, 0, 0, 2, 0, 3, 0</x:Anchor></x:ClientData>", false, "control at A1:C4", DisplayName = "control outside in the header drawing")]
+    [DataRow("legacyDrawing", "CH", "", false, "not placed on its cells", DisplayName = "header-named shape in the cell drawing")]
+    public async Task OnlyTheHeaderAndFooterDrawingMayHoldUnplacedPictures(string element, string shapeId, string clientData, bool succeeds, string messagePart)
+    {
+        string input = Path.Combine(testDirectory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Data", Grid(), $"""<{element} r:id="rIdVml"/>""")
+            .SheetPart(
+                "Data",
+                VmlRelationship,
+                VmlContentType,
+                "/xl/drawings/vmlDrawing1.vml",
+                $"""<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="{shapeId}" o:spid="_x0000_s1025" type="#_x0000_t75" style="position:absolute;width:40pt;height:30pt">{clientData}</v:shape></xml>""",
+                "rIdVml")
+            .Save(input);
+
+        SheetExtractionFileResult result = await Extract(input, ["Data"], ("Data", KeptRange));
+
+        AssertOutcome(result, succeeds, messagePart);
+    }
+
+    [TestMethod]
     [DataRow("A1:D5", true, DisplayName = "pivot table and source inside")]
     [DataRow("B2:D5", false, DisplayName = "pivot table and source outside")]
     public async Task APivotTableAndItsSourceMustBeInsideTheRange(string range, bool succeeds)

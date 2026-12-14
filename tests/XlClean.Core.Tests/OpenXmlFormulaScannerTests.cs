@@ -315,6 +315,7 @@ public sealed class OpenXmlFormulaScannerTests
     [DataRow("SUM(INDEX(A:A,1):B5)")]
     [DataRow("SUM(Rate:B5)")]
     [DataRow("SUM(A1:B2:C3)")]
+    [DataRow("SUM(Data!A1:Data!B2)")]
     public void MarksAComputedRange(string formula)
     {
         FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);

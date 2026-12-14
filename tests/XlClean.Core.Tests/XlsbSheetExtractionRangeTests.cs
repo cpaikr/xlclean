@@ -290,6 +290,66 @@ public sealed class XlsbSheetExtractionRangeTests
     }
 
     [TestMethod]
+    public async Task ATableColumnFormulaThatReadsALimitedSheetRelativelyGoesEvenWhenTheRangeCoversTheSheet()
+    {
+        // A column formula applies down the whole column, so its relative coordinates into a
+        // limited sheet have no known cell. CalcTable's third formula reads Calc relatively and
+        // goes although the range keeps every cell of Calc; the other two read only Data!$A$1 or
+        // the table.
+        string[] sheets = ["Data", "Summary", "Calc", "Middle", "Last"];
+        string input = Copy("ExtractMain.xlsb", testDirectory);
+        string table = Workbook(input, workbook => workbook.Tables.Single(candidate => candidate.DisplayName == "CalcTable").Part.Uri.OriginalString);
+        int before = Records(input, table).Count(record => record.Type == XlsbExtractRecords.ListCalculatedColumnFormula);
+
+        SheetExtractionFileResult whole = await Extract(input, sheets);
+        SheetExtractionFileResult limited = await Extract(input, sheets, ("Calc", "A1:XFD1048576"));
+
+        Assert.AreEqual(WorkbookFailureKind.None, whole.FailureKind, whole.ErrorMessage);
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        Assert.AreEqual(0, whole.Changes!.RemovedTableFormulaDefinitions);
+        Assert.AreEqual(0, limited.Changes!.RemovedCells);
+        Assert.AreEqual(3, before);
+        Assert.AreEqual(1, limited.Changes.RemovedTableFormulaDefinitions);
+        Assert.AreEqual(2, Records(limited.OutputPath!, table).Count(record => record.Type == XlsbExtractRecords.ListCalculatedColumnFormula));
+    }
+
+    [TestMethod]
+    public async Task ANameWithAnUnqualifiedReferenceGoesWhileASheetIsLimited()
+    {
+        // Excel writes a name's references as PtgRef3d or PtgArea3d. A PtgArea without a sheet
+        // means the sheet the name is used on, like a bare '!' reference in .xlsx, so it may read
+        // any limited sheet's outside even when its cells are inside the range there.
+        string input = Copy(Range + ".xlsb", testDirectory);
+        Edit(input, WorkbookUri, records =>
+        {
+            int index = records.FindIndex(record =>
+                record.Type == XlsbExtractRecords.Name && XlsbExtractWorkbook.ReadName(record, 0).Name == "InsideName");
+            XlsbFormulaSpan formula = XlsbExtractWorkbook.ReadName(records[index], index).Formula;
+            byte[] data = records[index].Data;
+
+            // PtgArea (0x25): rwFirst, rwLast (4 each), colFirst, colLast (2 each), all absolute: C3:D4.
+            byte[] rgce = [0x25, 2, 0, 0, 0, 3, 0, 0, 0, 2, 0, 3, 0];
+            using MemoryStream rebuilt = new();
+            rebuilt.Write(data, 0, formula.RgceOffset - 4);
+            rebuilt.Write(BitConverter.GetBytes(rgce.Length));
+            rebuilt.Write(rgce);
+            rebuilt.Write(BitConverter.GetBytes(0));
+            rebuilt.Write(data, formula.End, data.Length - formula.End);
+            records[index] = new Biff12Record(XlsbExtractRecords.Name, rebuilt.ToArray());
+            return records;
+        });
+
+        SheetExtractionFileResult whole = await Extract(input, ["Data", "Other"]);
+        SheetExtractionFileResult limited = await Extract(input, ["Data", "Other"], ("Data", "B2:F12"));
+
+        Assert.AreEqual(WorkbookFailureKind.None, whole.FailureKind, whole.ErrorMessage);
+        Assert.AreEqual(WorkbookFailureKind.None, limited.FailureKind, limited.ErrorMessage);
+        CollectionAssert.Contains(DefinedNames(whole.OutputPath!), "InsideName");
+        CollectionAssert.DoesNotContain(DefinedNames(limited.OutputPath!), "InsideName");
+        CollectionAssert.Contains(DefinedNames(limited.OutputPath!), "OtherName");
+    }
+
+    [TestMethod]
     public async Task AnUnknownRecordFailsALimitedSheet()
     {
         string input = Copy(Range + ".xlsb", testDirectory);
