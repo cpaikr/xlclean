@@ -1,7 +1,7 @@
 # xlclean extract: keep one range of a sheet
 
 Status: designed and built 2026-12-14 for `.xlsx`, `.xlsm`, `.xlsb`, and the
-CLI; not released. [PLAN.md](../PLAN.md) owns current state; this document
+CLI; released in 4.4.0. [PLAN.md](../PLAN.md) owns current state; this document
 owns the design. [As built](#as-built) records where the implementation is
 stricter than or differs from it. It extends
 [extract.md](extract.md), whose rules apply unchanged unless stated here.

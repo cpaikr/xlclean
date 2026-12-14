@@ -110,7 +110,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
   each checked against what the one before it left, with a single publish.
 - [x] `xlclean run --profile`, and a warning when the output of `values`,
   `styles`, or `extract` still holds the `_xlclean` sheet.
-- [ ] Release `run` and `profiles`.
+- [x] Release 4.5.0 with `run` and `profiles` (2026-12-14).
 - [ ] Add a profile picker to the GUI.
 
 ## Product constraints
@@ -422,6 +422,21 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `extract`), a `keep-vba` output in Excel, real-world workbooks, the Linux
   executable outside CI, and the two new skill eval cases, which have not been
   run.
+- `xlclean` 4.5.0 (released 2026-12-14): the release workflow passed version
+  resolution, the Windows and Linux certification jobs, and publication, and
+  the release is the latest and not a pre-release. All three archives matched
+  `SHA256SUMS.txt`. A 4.4.0 CLI unpacked from its release archive into a
+  scratch folder reported the update with `xlclean upgrade --check`, replaced
+  itself with `xlclean upgrade`, and then reported `xlclean 4.5.0`. The
+  upgraded executable listed the five profiles of the `Profiles` fixtures in
+  both formats with `xlclean profiles`, and `xlclean run` published
+  `Profiles_client` and `Profiles_internal` in `.xlsx` and `.xlsb`, each
+  reporting `_xlclean` among `removedSheets`; `client` also reported the kept
+  range `Data!A1:B3`, 9 removed cells, and all three steps. Not exercised:
+  the GUI archive and GUI upgrade, the README install commands, the Linux
+  archive outside CI, and the released outputs in Excel (the same code was
+  opened in Excel before the release, apart from the last reader fix, which
+  only tests cover).
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.
