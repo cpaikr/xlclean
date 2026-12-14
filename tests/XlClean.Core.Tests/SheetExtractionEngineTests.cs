@@ -352,6 +352,55 @@ public sealed class SheetExtractionEngineTests
     }
 
     [TestMethod]
+    [DataRow("""<definedName name="Src">Keep!$A$1:$A$2</definedName>""", "", true, DisplayName = "name reading a kept sheet")]
+    [DataRow("""<definedName name="Src" localSheetId="0">Keep!$A$1:$A$2</definedName>""", "", true, DisplayName = "local name reading a kept sheet")]
+    [DataRow("", "Keep", true, DisplayName = "table on a kept sheet")]
+    [DataRow("""<definedName name="Src">Gone!$A$1:$A$2</definedName>""", "", false, DisplayName = "name reading a removed sheet")]
+    [DataRow("""<definedName name="Src" localSheetId="0">Gone!$A$1:$A$2</definedName>""", "", false, DisplayName = "local name reading a removed sheet")]
+    [DataRow("""<definedName name="Inner">Gone!$A$1</definedName><definedName name="Src">Inner</definedName>""", "", false, DisplayName = "name reading a tainted name")]
+    [DataRow("", "Gone", false, DisplayName = "table on a removed sheet")]
+    [DataRow("", "", false, DisplayName = "missing name")]
+    public async Task KeptPivotTableWhoseCacheNamesItsSourceBesideASheetFollowsTheName(string names, string tableSheet, bool succeeds)
+    {
+        // A worksheetSource may give a name in place of ref, with the sheet of a local name beside
+        // it; without --range the name still decides, not the sheet alone.
+        string input = Path.Combine(testDirectory, "Pivot.xlsx");
+        string cache = PivotCache("Keep").Replace("ref=\"A1:A2\" sheet=\"Keep\"", "sheet=\"Keep\" name=\"Src\"", StringComparison.Ordinal);
+        Assert.Contains("name=\"Src\"", cache);
+        ExtractTestWorkbook workbook = new ExtractTestWorkbook()
+            .Sheet("Keep", """<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row>""")
+            .Sheet("Gone", """<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c></row><row r="2"><c r="A2"><v>2</v></c></row>""")
+            .SheetPart("Keep", PivotTableRelationship, PivotTableContentType, "/xl/pivotTables/pivotTable1.xml", PivotTable("KeptPivot", 1), "rIdPivot")
+            .WorkbookPart(PivotCacheRelationship, PivotCacheContentType, "/xl/pivotCache/pivotCacheDefinition1.xml", cache, "rIdCache1")
+            .WorkbookXml(afterNames: """<pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/></pivotCaches>""");
+        if (names.Length > 0)
+        {
+            workbook.Names(names);
+        }
+
+        if (tableSheet.Length > 0)
+        {
+            workbook.Table(
+                tableSheet,
+                $"""<table xmlns="{Main}" id="1" name="Src" displayName="Src" ref="A1:A2"><tableColumns count="1"><tableColumn id="1" name="A"/></tableColumns></table>""");
+        }
+
+        workbook.Save(input);
+        LinkPivotTables(input);
+
+        if (succeeds)
+        {
+            SheetExtractionFileResult result = await ExtractSingle(input, "Keep");
+            Assert.AreEqual(WorkbookFailureKind.None, result.FailureKind, result.ErrorMessage);
+            StringAssert.Contains(ReadPart(result.OutputPath!, "/xl/pivotCache/pivotCacheDefinition1.xml"), "name=\"Src\"");
+        }
+        else
+        {
+            await AssertFailsWithoutOutput(input, WorkbookFailureKind.UnsupportedWorkbookContent, "pivot table", "Keep");
+        }
+    }
+
+    [TestMethod]
     [DataRow("""<c r="A1"><f>Gone!A1</f><v>5</v></c>""", true)]
     [DataRow("""<c r="A1"><f>B1*2</f><v>5</v></c>""", false)]
     public async Task DataTableIsFrozenOnlyWhenAnythingElseIs(string firstCell, bool frozen)
