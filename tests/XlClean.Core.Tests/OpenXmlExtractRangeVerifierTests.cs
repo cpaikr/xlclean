@@ -263,9 +263,9 @@ public sealed class OpenXmlExtractRangeVerifierTests
     public void RejectsARangeForASheetTheOutputDoesNotKeep()
     {
         ExtractVerificationException exception = Assert.ThrowsExactly<ExtractVerificationException>(
-            () => OpenXmlExtractVerifier.Verify(source, output, ["Data"], new Dictionary<string, CellArea> { ["Other"] = CellArea.Parse("A1") }, false, CancellationToken.None));
+            () => Verify(new Dictionary<string, CellArea> { ["Data"] = CellArea.Parse("B2:D5"), ["Gone"] = CellArea.Parse("A1") }));
 
-        Assert.IsNotNull(exception.Message);
+        StringAssert.Contains(exception.Message, "A range is given for sheet 'Gone', which the output does not keep");
     }
 
     private SheetExtractionEngine.ExtractVerification Verify(IReadOnlyDictionary<string, CellArea> ranges) =>
