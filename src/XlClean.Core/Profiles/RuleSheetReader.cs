@@ -2,6 +2,7 @@ namespace XlClean.Core.Profiles;
 
 using System.Globalization;
 using System.IO.Packaging;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using XlClean.Core.Extract;
@@ -16,9 +17,10 @@ internal sealed record WorkbookRules(IReadOnlyList<WorkbookSheet> Sheets, IReadO
 /// <remarks>
 /// Only literals are read. A formula, an error value, or a typed date in columns A to D fails the
 /// file, because the rules must not depend on a saved result that may be stale. A number is read
-/// as its shortest text, so a sheet named 2024 can be typed as a number.
+/// as its shortest text, so a sheet named 2024 can be typed as a number. Anything that could hide a
+/// rule, such as an invisible character in a name, fails the file too.
 /// </remarks>
-internal static class RuleSheetReader
+internal static partial class RuleSheetReader
 {
     private static readonly XNamespace Main = OpenXmlExtractWorkbook.Main;
 
@@ -51,38 +53,14 @@ internal static class RuleSheetReader
         using (Stream stream = ruleSheet.GetStream(FileMode.Open, FileAccess.Read))
         using (XmlReader reader = XmlReader.Create(stream, OpenXmlPartXml.ScanSettings))
         {
-            int row = 0;
-            int column = 0;
-            bool hasNode = reader.Read();
-            while (hasNode)
+            while (reader.Read())
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                bool element = reader.NodeType == XmlNodeType.Element && reader.NamespaceURI == Main.NamespaceName;
-                if (element && reader.LocalName == "c")
+                if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 &&
+                    reader.LocalName == "sheetData" && reader.NamespaceURI == Main.NamespaceName)
                 {
-                    // A row or cell without a reference follows the one before it.
-                    (row, column) = reader.GetAttribute("r") is { } reference ? ParseReference(reference) : (row, column + 1);
-                    if (column > RuleSheetParser.ColumnCount)
-                    {
-                        reader.Skip();
-                    }
-                    else
-                    {
-                        AddCell((XElement)XNode.ReadFrom(reader), row, column, cells);
-                    }
-
-                    // Both leave the reader on the node after the cell.
-                    hasNode = !reader.EOF;
-                    continue;
+                    using XmlReader sheetData = reader.ReadSubtree();
+                    ReadSheetData(sheetData, cells, cancellationToken);
                 }
-
-                if (element && reader.LocalName == "row")
-                {
-                    row = reader.GetAttribute("r") is { } number ? ParseRowNumber(number) : row + 1;
-                    column = 0;
-                }
-
-                hasNode = reader.Read();
             }
         }
 
@@ -94,8 +72,58 @@ internal static class RuleSheetReader
             RuleSheetParser.Parse(cells.ToRows(wanted => ReadSharedStrings(sharedStrings, wanted, cancellationToken))));
     }
 
+    private static void ReadSheetData(XmlReader reader, RuleCells<int> cells, CancellationToken cancellationToken)
+    {
+        int row = 0;
+        int column = 0;
+        bool hasNode = reader.Read();
+        while (hasNode)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (reader.NodeType != XmlNodeType.Element || reader.Depth == 0)
+            {
+                hasNode = reader.Read();
+                continue;
+            }
+
+            // sheetData holds rows and a row holds cells. Anything else, such as alternate content,
+            // could hold a rule that would be skipped or read twice.
+            if (reader.NamespaceURI != Main.NamespaceName || reader.LocalName != (reader.Depth == 1 ? "row" : "c"))
+            {
+                throw Unreadable(reader.Name);
+            }
+
+            // A row or cell without a reference follows the one before it.
+            if (reader.Depth == 1)
+            {
+                row = reader.GetAttribute("r") is { } number ? ParseRowNumber(number) : row + 1;
+                column = 0;
+                hasNode = reader.Read();
+                continue;
+            }
+
+            (row, column) = reader.GetAttribute("r") is { } reference ? ParseReference(reference) : (row, column + 1);
+            if (column > RuleSheetParser.ColumnCount)
+            {
+                reader.Skip();
+            }
+            else
+            {
+                AddCell((XElement)XNode.ReadFrom(reader), row, column, cells);
+            }
+
+            // Both leave the reader on the node after the cell.
+            hasNode = !reader.EOF;
+        }
+    }
+
     private static void AddCell(XElement cell, int row, int column, RuleCells<int> cells)
     {
+        if (cell.Elements().FirstOrDefault(child => child.Name.Namespace != Main) is { } unknown)
+        {
+            throw Unreadable(unknown.Name.LocalName);
+        }
+
         if (cell.Element(Main + "f") is not null)
         {
             throw HoldsFormula(row, column);
@@ -122,7 +150,7 @@ internal static class RuleSheetReader
                     : throw MissingSharedString());
                 break;
             case "str":
-                cells.Add(row, column, value);
+                cells.Add(row, column, Unescape(value));
                 break;
             case "n":
                 cells.Add(row, column, double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
@@ -178,7 +206,15 @@ internal static class RuleSheetReader
 
     // CT_Rst: plain text, or runs of formatted text. Phonetic text (rPh) is not part of the value.
     private static string RichText(XElement richText) =>
-        string.Concat(richText.Elements(Main + "t").Concat(richText.Elements(Main + "r").Elements(Main + "t")).Select(text => text.Value));
+        Unescape(string.Concat(richText.Elements(Main + "t").Concat(richText.Elements(Main + "r").Elements(Main + "t")).Select(text => text.Value)));
+
+    // ST_Xstring (ECMA-376 Part 1, 22.9.2.19) writes a character XML cannot hold as _xHHHH_, and an
+    // underscore that would start such a sequence as _x005F_. Excel saves a carriage return so.
+    private static string Unescape(string text) =>
+        EscapedCharacter().Replace(text, match => ((char)int.Parse(match.Groups[1].ValueSpan, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture)).ToString());
+
+    [GeneratedRegex("_x([0-9A-Fa-f]{4})_", RegexOptions.CultureInvariant)]
+    private static partial Regex EscapedCharacter();
 
     private static int ParseRowNumber(string text) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int row) && row is >= 1 and <= CellArea.MaximumRow
@@ -245,7 +281,7 @@ internal static class RuleSheetReader
             return;
         }
 
-        if (!XlsbFormulaCells.IsCell(record.Type) || record.ReadUInt32(0) >= RuleSheetParser.ColumnCount)
+        if (!XlsbExtractRecords.IsCell(record.Type) || record.ReadUInt32(0) >= RuleSheetParser.ColumnCount)
         {
             return;
         }
@@ -338,6 +374,9 @@ internal static class RuleSheetReader
     private static RuleSheetException HoldsError(int row, int column) =>
         RuleSheetException.AtCell(row, column, "holds an error value.");
 
+    private static ExtractFailureException Unreadable(string element) =>
+        ExtractFailureException.Unsupported($"Sheet '{RuleSheet.Name}' has '{element}' among its rows and cells, where this tool reads the rules.");
+
     private static InvalidDataException MissingSharedString() =>
         new($"A cell of the '{RuleSheet.Name}' sheet uses a shared string the workbook does not have.");
 
@@ -356,10 +395,21 @@ internal static class RuleSheetReader
                 return;
             }
 
+            // Such a character does not show in Excel, but the text would not be the rule it looks like.
+            if (text.Any(char.IsControl))
+            {
+                throw RuleSheetException.AtCell(row, column, "holds a line break or another control character; type it again without one.");
+            }
+
             if (!rows.TryGetValue(row, out string?[]? cells))
             {
                 cells = new string?[RuleSheetParser.ColumnCount];
                 rows.Add(row, cells);
+            }
+
+            if (cells[column - 1] is not null)
+            {
+                throw new InvalidDataException($"The '{RuleSheet.Name}' sheet has cell {CellArea.ColumnName(column)}{row} twice.");
             }
 
             cells[column - 1] = text;

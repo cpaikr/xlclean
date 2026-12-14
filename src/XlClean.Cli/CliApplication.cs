@@ -348,7 +348,9 @@ internal static class CliApplication
         Failure kinds: invalid-input (no _xlclean sheet, anything in it this tool does
           not recognize, or a profile that names a missing sheet or keeps only hidden
           ones), unsupported-workbook-content (a profile keeps a sheet that is not a
-          worksheet), invalid-workbook, file-access, unexpected.
+          worksheet, or the workbook has a structure 'xlclean extract' does not read,
+          such as a file saved as Strict Open XML), invalid-workbook, file-access,
+          unexpected.
 
         A valid profile can still fail a run on what its steps find, such as content
         'xlclean extract' refuses or a formula without a saved value.

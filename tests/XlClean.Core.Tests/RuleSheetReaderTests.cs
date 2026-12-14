@@ -86,6 +86,52 @@ public sealed class RuleSheetReaderTests
     }
 
     [TestMethod]
+    public void ARuleWithAnInvisibleCharacterFailsInBothFormats()
+    {
+        // Excel saves "client" and a line break as client_x000D_ and a line feed in .xlsx, and as it
+        // is in .xlsb. Read as a name of its own, the rule would be left out of the profile client.
+        string xlsx = SaveXlsx(SheetData("client|styles", "client_x000D_\n|extract|range|Data!A1"));
+        string saved = SaveXlsx(SheetData("client|styles") + """<row r="4"><c r="A4" t="str"><v>client_x000d_</v></c></row>""");
+        string xlsb = EditRule("A11", cell => [Cell(cell, XlsbFormulaCells.CellString, WideString("client\r\n"))]);
+        const string problem = "of the '_xlclean' sheet holds a line break or another control character; type it again without one.";
+
+        AssertRuleFailure($"Cell A4 {problem}", xlsx);
+        AssertRuleFailure($"Cell A4 {problem}", saved);
+        AssertRuleFailure($"Cell A11 {problem}", xlsb);
+    }
+
+    [TestMethod]
+    public void AnXlsxEscapeIsReadAsTheCharacterItStandsFor()
+    {
+        string input = SaveXlsx(SheetData("a_x005F_x0041_|values|exclude|_x0054_F", "b|styles", "_x000D_|_x0020_"));
+
+        Assert.AreEqual("a_x0041_: ; ; values 1 (TF)\nb: ; ; styles", string.Join('\n', Read(input).Profiles.Select(Describe)));
+    }
+
+    [TestMethod]
+    [DataRow("""<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice><row r="4"/></mc:Choice></mc:AlternateContent>""", "mc:AlternateContent")]
+    [DataRow("""<row r="4"><extLst/></row>""", "extLst")]
+    [DataRow("""<row r="4"><c r="A4"><x:v xmlns:x="urn:x">p</x:v></c></row>""", "v")]
+    public void XlsxContentThatCouldHideARuleFails(string content, string element)
+    {
+        string input = SaveXlsx(SheetData("p|values") + content);
+
+        WorkbookFailureException exception = Assert.Throws<WorkbookFailureException>(() => Read(input));
+        Assert.AreEqual(WorkbookFailureKind.UnsupportedWorkbookContent, exception.Kind);
+        Assert.AreEqual($"Sheet '_xlclean' has '{element}' among its rows and cells, where this tool reads the rules.", exception.Message);
+    }
+
+    [TestMethod]
+    public void ACellWrittenTwiceIsAnInvalidWorkbook()
+    {
+        string xlsx = SaveXlsx(SheetData("p|values|exclude|TF") + """<row r="3"><c r="D3" t="str"><v>Other</v></c></row>""");
+        string xlsb = EditRule("D11", cell => [cell, cell]);
+
+        Assert.AreEqual("The '_xlclean' sheet has cell D3 twice.", Assert.Throws<InvalidDataException>(() => Read(xlsx)).Message);
+        Assert.AreEqual("The '_xlclean' sheet has cell D11 twice.", Assert.Throws<InvalidDataException>(() => Read(xlsb)).Message);
+    }
+
+    [TestMethod]
     public void FormulasPastTheRuleColumnsAreIgnored()
     {
         string input = SaveXlsx(SheetData("p|values") + """<row r="9"><c r="E9"><f>A3</f><v>1</v></c><c r="F9" t="e"><v>#N/A</v></c></row>""");

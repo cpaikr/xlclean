@@ -461,7 +461,7 @@ internal static class XlsbExtractRecords
     }
 
     /// <summary>Gets a value indicating whether a sheet record is a cell: BrtCellBlank to BrtFmlaError, or BrtCellRString.</summary>
-    public static bool IsCell(int type) => type is >= 1 and <= XlsbFormulaCells.FormulaError or CellRichString;
+    public static bool IsCell(int type) => type is (>= XlsbFormulaCells.CellBlank and <= XlsbFormulaCells.FormulaError) or CellRichString;
 
     /// <summary>The cells an RfX (2.5.152) at <paramref name="offset"/> covers: rwFirst, rwLast, colFirst, colLast, zero-based.</summary>
     /// <exception cref="InvalidDataException">The rectangle is reversed or outside the sheet.</exception>

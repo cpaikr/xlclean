@@ -257,6 +257,26 @@ public sealed class ProfileEngineTests
     }
 
     [TestMethod]
+    public async Task AKeptSheetThatReadsTheRuleSheetFreezesOrFails()
+    {
+        const string readsRules = """<row r="1"><c r="A1" t="str"><f>_xlclean!A1</f><v>xlclean</v></c></row>""";
+        const string format = """<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>_xlclean!B1=1</formula></cfRule></conditionalFormatting>""";
+        string formula = Path.Combine(testDirectory, "Formula.xlsx");
+        string conditional = Path.Combine(testDirectory, "Conditional.xlsx");
+        new ExtractTestWorkbook().Sheet("Data", readsRules).Sheet("_xlclean", SheetData("p|extract")).Save(formula);
+        new ExtractTestWorkbook().Sheet("Data", readsRules, format).Sheet("_xlclean", SheetData("p|extract")).Save(conditional);
+
+        IReadOnlyList<ProfileFileResult<ProfileRunChanges>> results =
+            await ProfileEngine.RunAsync(new ProfileRunRequest([formula, conditional], outputDirectory, "p"));
+
+        Assert.AreEqual(1, results[0].Report!.Extract.FrozenFormulas);
+        Assert.IsEmpty(FormulaCells(results[0].OutputPath!, "Data"));
+        Assert.AreEqual(WorkbookFailureKind.UnsupportedWorkbookContent, results[1].FailureKind);
+        StringAssert.Contains(results[1].ErrorMessage, "conditional format");
+        Assert.HasCount(1, Directory.GetFileSystemEntries(outputDirectory));
+    }
+
+    [TestMethod]
     public async Task AWorkbookWithOnlyTheRuleSheetFails()
     {
         string input = Path.Combine(testDirectory, "Book.xlsx");

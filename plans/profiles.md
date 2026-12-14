@@ -185,8 +185,18 @@ isolation of failures but writes nothing.
 - A number is read as its shortest text (`2024`, `1.5`) and a Boolean as `TRUE`
   or `FALSE`. An error value and an ISO 8601 date cell are `invalid-input`.
   Excel stores a date as a number, so a sheet name that looks like a date must
-  be typed as text; otherwise the profile names a sheet such as `46000`, which
-  does not exist.
+  be typed as text. Otherwise the rule holds a number such as `46082`: a
+  `sheet` row then fails, because no such sheet exists, but an `exclude`
+  pattern matches nothing without a message, as on the command line.
+- A line break or another control character in `A:D` is `invalid-input`. Excel
+  shows `client` with a carriage return as `client`, but it would be another
+  profile, and the rule would go missing from the one it was typed for.
+- "Letters (any script)" means characters Unicode classes as letters. Combining
+  marks, which Thai and Devanagari use for vowels, are refused: a name with
+  them can be written in two ways, which would be two profiles.
+- In `.xlsx`, anything but rows and cells among the cells fails as
+  `unsupported-workbook-content`, and in either format a cell written twice as
+  `invalid-workbook`. Excel writes neither.
 - In `.xlsb` the result cells of a what-if data table are plain values, so a
   data table over `A:D` counts as a formula. A record type the tool does not
   know among the cells fails as `unsupported-workbook-content`.

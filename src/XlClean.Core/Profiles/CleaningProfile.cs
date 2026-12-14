@@ -18,7 +18,8 @@ public sealed record CleaningProfile(string Name, ProfileExtractRules Extract, P
 
     /// <summary>
     /// Gets a value indicating whether a profile can have this name. The name becomes part of the
-    /// output file name, so only letters of any script, digits, '-', and '_' are allowed.
+    /// output file name, so only letters of any script, digits, '-', and '_' are allowed. A
+    /// combining mark is not a letter, since a name could then be written in two ways.
     /// </summary>
     public static bool IsValidName(string name)
     {

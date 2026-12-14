@@ -1,7 +1,6 @@
 namespace XlClean.Core;
 
 using System.Buffers.Binary;
-using XlClean.Core.Extract;
 
 /// <summary>
 /// The .xlsb rules every operation uses to replace a formula cell by its saved value and to ask
@@ -27,10 +26,6 @@ internal static class XlsbFormulaCells
 
     /// <summary>The Cell structure every cell record starts with: column (4), style and flags (4).</summary>
     public const int CellLength = 8;
-
-    /// <summary>Whether a record holds one cell: BrtCellBlank to BrtFmlaError, or BrtCellRString.</summary>
-    public static bool IsCell(int recordType) =>
-        recordType is (>= CellBlank and <= FormulaError) or XlsbExtractRecords.CellRichString;
 
     /// <summary>
     /// The number of a BrtCellRk: an [MS-XLSB] RkNumber, which is a 30-bit integer or the high 30
