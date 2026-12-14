@@ -55,6 +55,39 @@ public sealed class MetadataNamesTests
     }
 
     [TestMethod]
+    [DataRow("application/vnd.openxmlformats-officedocument.vmlDrawing", "<FmlaLink xmlns='urn:schemas-microsoft-com:office:excel'>wrn.Target</FmlaLink>")]
+    [DataRow("application/vnd.openxmlformats-officedocument.vmlDrawing", "<FmlaPict xmlns='urn:schemas-microsoft-com:office:excel'>wrn.Target</FmlaPict>")]
+    [DataRow("application/vnd.openxmlformats-officedocument.drawing+xml", "<sp textlink='wrn.Target'/>")]
+    [DataRow("application/vnd.openxmlformats-officedocument.drawing+xml", "<cameraTool xmlns='http://schemas.microsoft.com/office/drawing/2010/main' cellRange='wrn.Target'/>")]
+    [DataRow("application/vnd.ms-excel.controlproperties+xml", "<formControlPr fmlaLink='A1' fmlaGroup='wrn.Target'/>")]
+    [DataRow("application/vnd.openxmlformats-officedocument.drawingml.chart+xml", "<sqref xmlns='http://schemas.microsoft.com/office/drawing/2012/chart'>wrn.Target</sqref>")]
+    public void RejectsReportNameUsedByDrawingOrControl(string type, string element)
+    {
+        string path = Path.Combine(directory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Sheet1", "")
+            .SheetPart("Sheet1", "drawing", type, "/xl/drawings/test.xml", $"<root>{element}</root>", "rId1")
+            .Names("""<definedName name="wrn.Target">123</definedName>""")
+            .Save(path);
+        Assert.Throws<ExtractFailureException>(() => MetadataNames.Clean(path, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public void UnrelatedControlAndPivotTableNamesDoNotBlockCleanup()
+    {
+        string path = Path.Combine(directory, "Book.xlsx");
+        new ExtractTestWorkbook()
+            .Sheet("Sheet1", "")
+            .SheetPart("Sheet1", "vmlDrawing", "application/vnd.openxmlformats-officedocument.vmlDrawing", "/xl/drawings/control.vml",
+                "<xml xmlns:x='urn:schemas-microsoft-com:office:excel'><x:FmlaLink>Sheet1!A1</x:FmlaLink></xml>", "rId1")
+            .SheetPart("Sheet1", "chart", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml", "/xl/charts/test.xml",
+                "<chartSpace xmlns='http://schemas.openxmlformats.org/drawingml/2006/chart'><pivotSource><name>Sheet1!wrn.Target</name></pivotSource></chartSpace>", "rId2")
+            .Names("""<definedName name="wrn.Target">123</definedName>""")
+            .Save(path);
+        Assert.AreEqual((1, false), MetadataNames.Clean(path, CancellationToken.None));
+    }
+
+    [TestMethod]
     public void RemovesOnlyBinarySavePathGroup()
     {
         string path = Copy("ExtractUserFunctions.xlsb", directory);

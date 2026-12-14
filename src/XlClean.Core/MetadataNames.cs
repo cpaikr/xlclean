@@ -98,7 +98,10 @@ internal static class MetadataNames
     {
         foreach (PackagePart candidate in package.GetParts())
         {
-            if (candidate.Uri == part.Uri || !candidate.ContentType.EndsWith("+xml", StringComparison.OrdinalIgnoreCase))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (candidate.Uri == part.Uri ||
+                OpenXmlFormulaLocations.ScanDrawingOrControl(candidate, (_, _, formula) => CheckReference(formula, removed), _ => { }) ||
+                !candidate.ContentType.EndsWith("+xml", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -120,8 +123,7 @@ internal static class MetadataNames
                     "worksheetSource" or "dataRef" => reader.GetAttribute("name"),
                     "oleObject" => reader.GetAttribute("link"),
                     "controlPr" => reader.GetAttribute("linkedCell") + "," + reader.GetAttribute("listFillRange"),
-                    "f" or "formula" or "formula1" or "formula2" or "calculatedColumnFormula" or "totalsRowFormula"
-                        or "FmlaLink" or "FmlaRange" => reader.ReadString(),
+                    "f" or "formula" or "formula1" or "formula2" or "calculatedColumnFormula" or "totalsRowFormula" => reader.ReadString(),
                     _ => null,
                 };
                 if (reference != null)
