@@ -169,21 +169,24 @@ internal static class XlsbPackage
         }
     }
 
-    public static List<Biff12Record> ReadAllRecords(PackagePart part, CancellationToken cancellationToken)
+    public static List<Biff12Record> ReadAllRecords(PackagePart part, CancellationToken cancellationToken) =>
+        [.. ReadRecords(part, cancellationToken)];
+
+    /// <summary>Streams the records of a part, so a caller that keeps few of them does not hold the rest.</summary>
+    public static IEnumerable<Biff12Record> ReadRecords(PackagePart part, CancellationToken cancellationToken)
     {
-        List<Biff12Record> records = [];
+        ArgumentNullException.ThrowIfNull(part);
         using Stream stream = part.GetStream(FileMode.Open, FileAccess.Read);
         Biff12Reader reader = new(new BufferedStream(stream, BufferSize));
+        long count = 0;
         while (reader.TryRead(out Biff12Record record))
         {
-            if (records.Count % CancellationCheckInterval == 0)
+            if (count++ % CancellationCheckInterval == 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
-            records.Add(record);
+            yield return record;
         }
-
-        return records;
     }
 }

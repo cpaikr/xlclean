@@ -262,6 +262,7 @@ public sealed class XlsbSheetExtractionTests
         SheetExtractionEngine.SheetExtractionReport report = XlsbSheetExtractor.Transform(
             new WorkbookFile(input, input, input, WorkbookFormat.Binary, 0, 1, null),
             ["CfIndirect"],
+            new Dictionary<string, CellArea>(),
             keepVbaProject: false,
             CancellationToken.None);
 

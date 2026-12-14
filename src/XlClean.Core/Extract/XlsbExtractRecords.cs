@@ -58,6 +58,7 @@ internal static class XlsbExtractRecords
 {
     public const int RowHeader = 0;
     public const int CellIsst = 7;
+    public const int CellRichString = 62;
     public const int FrtBegin = 35;
     public const int FrtEnd = 36;
     public const int AlternateContentBegin = 37;
@@ -67,6 +68,34 @@ internal static class XlsbExtractRecords
     public const int ValueMeta = 50;
     public const int DataValidation = 64;
     public const int DataValidationList = 681;
+    public const int BeginSheetData = 145;
+    public const int EndSheetData = 146;
+    public const int SheetDimension = 148;
+    public const int BeginAutoFilter = 161;
+    public const int EndAutoFilter = 162;
+    public const int MergeCell = 176;
+    public const int BeginMergeCells = 177;
+    public const int EndMergeCells = 178;
+    public const int BeginSortState = 530;
+    public const int EndSortState = 531;
+    public const int BeginSortCondition = 532;
+    public const int BeginDataValidations = 573;
+    public const int EndDataValidations = 574;
+    public const int BeginConditionalFormatting = 461;
+    public const int EndConditionalFormatting = 462;
+    public const int RowDescent = 1024;
+    public const int Sparkline = 1043;
+    public const int BeginConditionalFormatting14 = 1046;
+    public const int EndConditionalFormatting14 = 1047;
+    public const int DataValidation14 = 1053;
+    public const int BeginDataValidations14 = 1054;
+    public const int BeginSparklineGroups = 1058;
+    public const int EndSparklineGroups = 1059;
+    public const int BeginConditionalFormattings = 1135;
+    public const int EndConditionalFormattings = 1136;
+    public const int EndDataValidations14 = 1154;
+    public const int BeginPivotLocation = 314;
+    public const int BeginComment = 635;
     public const int BundleSheet = 156;
     public const int CalcProp = XlsbFormulaCells.CalculationProperties;
     public const int BookView = 158;
@@ -429,6 +458,62 @@ internal static class XlsbExtractRecords
         _ = record.ReadWideString(offset, out offset);
         RequireEnd(record, offset);
         return (relationshipId, location);
+    }
+
+    /// <summary>Gets a value indicating whether a sheet record is a cell: BrtCellBlank to BrtFmlaError, or BrtCellRString.</summary>
+    public static bool IsCell(int type) => type is >= 1 and <= XlsbFormulaCells.FormulaError or CellRichString;
+
+    /// <summary>The cells an RfX (2.5.152) at <paramref name="offset"/> covers: rwFirst, rwLast, colFirst, colLast, zero-based.</summary>
+    /// <exception cref="InvalidDataException">The rectangle is reversed or outside the sheet.</exception>
+    public static CellArea Rectangle(Biff12Record record, int offset)
+    {
+        record.RequireLength(offset + 16);
+        uint firstRow = record.ReadUInt32(offset);
+        uint lastRow = record.ReadUInt32(offset + 4);
+        uint firstColumn = record.ReadUInt32(offset + 8);
+        uint lastColumn = record.ReadUInt32(offset + 12);
+        return firstRow <= lastRow && lastRow < CellArea.MaximumRow && firstColumn <= lastColumn && lastColumn < CellArea.MaximumColumn
+            ? new CellArea((int)firstRow + 1, (int)firstColumn + 1, (int)lastRow + 1, (int)lastColumn + 1)
+            : throw new InvalidDataException($"Binary workbook record {record.Type} has a cell rectangle outside the sheet.");
+    }
+
+    /// <summary>The cells an UncheckedSqRfX (2.5.156) at <paramref name="offset"/> lists: crfx (4), then crfx RfX.</summary>
+    /// <exception cref="InvalidDataException">The list is empty, or a rectangle is reversed or outside the sheet.</exception>
+    public static IReadOnlyList<CellArea> Rectangles(Biff12Record record, int offset)
+    {
+        int end = SkipRectangles(record, offset);
+        CellArea[] areas = new CellArea[(end - offset - 4) / 16];
+        for (int index = 0; index < areas.Length; index++)
+        {
+            areas[index] = Rectangle(record, offset + 4 + (16 * index));
+        }
+
+        return areas.Length > 0 ? areas : throw new InvalidDataException($"Binary workbook record {record.Type} has an empty cell list.");
+    }
+
+    /// <summary>The cells the FRTSqrefs of a record's FRTHeader (2.5.61) list, in order; empty when it has none.</summary>
+    public static IReadOnlyList<CellArea> FutureRecordRectangles(Biff12Record record)
+    {
+        uint flags = record.ReadUInt32(0);
+        int offset = 4;
+        if ((flags & 0x1) != 0)
+        {
+            offset = Advance(record, offset + 4, record.ReadUInt32(offset), 20);
+        }
+
+        List<CellArea> areas = [];
+        if ((flags & 0x2) != 0)
+        {
+            uint count = record.ReadUInt32(offset);
+            offset += 4;
+            for (uint index = 0; index < count; index++)
+            {
+                areas.AddRange(Rectangles(record, offset + 4));
+                offset = SkipRectangles(record, offset + 4);
+            }
+        }
+
+        return areas;
     }
 
     private static XlsbFormulaSpan RequireEnd(Biff12Record record, XlsbFormulaSpan span)

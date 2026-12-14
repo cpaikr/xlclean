@@ -129,7 +129,7 @@ internal static class CommandLineParser
     }
 
     // Every workbook command takes --output and workbooks; only values takes a scope, and only
-    // extract takes sheets and --keep-vba.
+    // extract takes sheets, ranges, and --keep-vba.
     private static CommandLineParseResult ParseCommand(CliCommand command, IReadOnlyList<string> arguments)
     {
         bool allowsScope = command == CliCommand.Values;
@@ -140,6 +140,7 @@ internal static class CommandLineParser
         bool keepVbaProject = false;
         List<string> excludedPatterns = [];
         List<string> sheetNames = [];
+        Dictionary<string, CellArea> keptRanges = new(StringComparer.OrdinalIgnoreCase);
         List<string> inputPaths = [];
         bool optionsEnded = false;
 
@@ -167,7 +168,8 @@ internal static class CommandLineParser
                         ref startRow,
                         ref startRowWasSet,
                         excludedPatterns,
-                        sheetNames);
+                        sheetNames,
+                        keptRanges);
                 if (failure is not null)
                 {
                     return failure;
@@ -225,7 +227,7 @@ internal static class CommandLineParser
 
         if (allowsSheets && sheetNames.Count == 0)
         {
-            return CommandLineParseResult.Failure(command, "Required option '--sheet' was not provided.");
+            return CommandLineParseResult.Failure(command, "At least one '--sheet' or '--range' option is required.");
         }
 
         if (inputPaths.Count == 0)
@@ -239,6 +241,7 @@ internal static class CommandLineParser
             startRow,
             excludedPatterns.AsReadOnly(),
             sheetNames.AsReadOnly(),
+            keptRanges.AsReadOnly(),
             keepVbaProject));
     }
 
@@ -253,7 +256,8 @@ internal static class CommandLineParser
         ref int startRow,
         ref bool startRowWasSet,
         List<string> excludedPatterns,
-        List<string> sheetNames)
+        List<string> sheetNames,
+        Dictionary<string, CellArea> keptRanges)
     {
         bool allowsSheets = command == CliCommand.Extract;
         if (!allowsScope && option is "--start-row" or "--exclude")
@@ -261,12 +265,12 @@ internal static class CommandLineParser
             return CommandLineParseResult.Failure(command, $"Option '{option}' applies only to 'xlclean values'.");
         }
 
-        if (!allowsSheets && option == "--sheet")
+        if (!allowsSheets && option is "--sheet" or "--range")
         {
-            return CommandLineParseResult.Failure(command, "Option '--sheet' applies only to 'xlclean extract'.");
+            return CommandLineParseResult.Failure(command, $"Option '{option}' applies only to 'xlclean extract'.");
         }
 
-        if (option != "--output" && option != "--sheet" && !(allowsScope && option is "--start-row" or "--exclude"))
+        if (option is not ("--output" or "--sheet" or "--range") && !(allowsScope && option is "--start-row" or "--exclude"))
         {
             return CommandLineParseResult.Failure(command, $"Unknown option '{option}'.");
         }
@@ -283,6 +287,7 @@ internal static class CommandLineParser
             "--start-row" => SetStartRow(value, ref startRow, ref startRowWasSet),
             "--exclude" => AddExcludedPattern(value, excludedPatterns),
             "--sheet" => AddSheetName(value, sheetNames),
+            "--range" => AddKeptRange(value, sheetNames, keptRanges),
             _ => throw new UnreachableException(),
         };
         return error is null ? null : CommandLineParseResult.Failure(command, error);
@@ -371,6 +376,31 @@ internal static class CommandLineParser
         return null;
     }
 
+    // <sheet>!<area>, split at the last '!' because a sheet name may contain one and an area
+    // cannot. The sheet is kept like a --sheet, so naming it again either way is a mistake.
+    private static string? AddKeptRange(string value, List<string> sheetNames, Dictionary<string, CellArea> keptRanges)
+    {
+        int separator = value.LastIndexOf('!');
+        if (separator <= 0 || string.IsNullOrWhiteSpace(value[..separator]))
+        {
+            return $"Range '{value}' must be written as <sheet>!<area>, such as Data!A1:F200.";
+        }
+
+        if (!CellArea.TryParse(value[(separator + 1)..], out CellArea? area))
+        {
+            return $"Range '{value}' does not end in an area such as A1, A1:F200, A:C, or 1:10.";
+        }
+
+        string sheetName = value[..separator];
+        string? error = AddSheetName(sheetName, sheetNames);
+        if (error is null)
+        {
+            keptRanges.Add(sheetName, area);
+        }
+
+        return error;
+    }
+
     private static bool TrySplitLongOption(
         string argument,
         out string option,
@@ -412,7 +442,8 @@ internal static class CommandLineParser
     }
 }
 
-/// <param name="SheetNames">The worksheets extract keeps; empty for other commands.</param>
+/// <param name="SheetNames">The worksheets extract keeps, from --sheet and --range in command-line order; empty for other commands.</param>
+/// <param name="KeptRanges">The area extract keeps of each sheet named by --range; empty for other commands.</param>
 /// <param name="KeepVbaProject">Whether extract keeps the VBA project; false for other commands.</param>
 internal sealed record CommandLineOptions(
     IReadOnlyList<string> InputPaths,
@@ -420,6 +451,7 @@ internal sealed record CommandLineOptions(
     int StartRow,
     IReadOnlyList<string> ExcludedSheetNamePatterns,
     IReadOnlyList<string> SheetNames,
+    IReadOnlyDictionary<string, CellArea> KeptRanges,
     bool KeepVbaProject);
 
 internal enum CliCommand

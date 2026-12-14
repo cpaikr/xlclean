@@ -119,18 +119,24 @@ internal static class CliApplication
 
     private const string ExtractHelpText =
         """
-        Keep only the named worksheets of each workbook. Formulas among the kept
-        sheets stay; a formula that reads a removed sheet, another workbook, or a
-        defined name that is removed is replaced by its last saved value.
+        Keep only the named worksheets of each workbook, or one area of a worksheet.
+        Formulas among the kept cells stay; a formula that reads a removed sheet, a
+        cell outside a kept area, another workbook, or a defined name that is
+        removed is replaced by its last saved value.
 
         Usage:
-          xlclean extract --output <directory> --sheet <name> [--sheet <name>]... [--keep-vba] <workbook>...
+          xlclean extract --output <directory> (--sheet <name> | --range <sheet>!<area>)... [--keep-vba] <workbook>...
 
         Options:
           -o, --output <directory>  Required destination directory.
-          -s, --sheet <name>        Required worksheet to keep; repeat for more. Whole
-                                    name, case ignored. Kept sheets stay in workbook order.
-                                    Write a name that starts with '-' as --sheet=<name>.
+          -s, --sheet <name>        Worksheet to keep; repeat for more. Whole name, case
+                                    ignored. Kept sheets stay in workbook order. Write a
+                                    name that starts with '-' as --sheet=<name>.
+              --range <sheet>!<area>
+                                    Worksheet to keep with only the cells of <area>
+                                    (A1, A1:F200, A:C, or 1:10; no '$'); repeat for other
+                                    sheets. Cells keep their addresses. Split at the last
+                                    '!'. A sheet is named once, by --sheet or --range.
               --keep-vba            Keep the VBA project unchanged instead of removing it.
           -h, --help                Show this help.
               --version             Show the version.
@@ -138,6 +144,20 @@ internal static class CliApplication
 
         Input: .xlsx, .xlsm, and .xlsb workbooks; every workbook must have every
         named sheet. Each output keeps its input format.
+
+        Ranges: on a sheet named by --range, rows and cells outside the area are
+        deleted; merged cells, hyperlinks, conditional formats, data validations,
+        and cell watches wholly outside it are dropped; and the used range shrinks
+        to the cells left. Column widths, views, print settings, and protection
+        stay. A formula that reads a cell outside the area, or whose array, shared
+        formula, or data table reaches outside it, is frozen. While any --range is
+        set, a formula on every kept sheet is also frozen when it calls OFFSET,
+        SUMIF, AVERAGEIF, LOOKUP, CELL, ABSREF, ACTIVE.CELL, or SELECTION, or joins
+        a computed operand with ':' (A1:INDEX(B:B,5)), because what it reads is not
+        written in it. A defined name is removed when it reads outside an area,
+        does either of those, holds a relative reference to a sheet named by
+        --range, or holds an unqualified or bare '!' reference (!A1), which reads
+        whatever sheet uses the name.
 
         Frozen: a formula on a kept sheet that reads a removed sheet (also through a
         3-D range spanning one, a table on one, or a defined name that reads one),
@@ -167,7 +187,9 @@ internal static class CliApplication
         changes: keptSheets and removedSheets (names in workbook order),
           frozenFormulas, removedDefinedNames, removedExternalLinks,
           removedTableFormulaDefinitions, removedVbaProject (true when the
-          source had a VBA project and the output does not).
+          source had a VBA project and the output does not), keptRanges (sheet
+          and range of each --range, in workbook order), removedCells (cells
+          deleted outside the kept ranges).
 
         Failure kinds: invalid-input (a sheet is missing, or every kept sheet is
           hidden), missing-cached-value, invalid-workbook, file-access, unexpected,
@@ -176,17 +198,21 @@ internal static class CliApplication
           linked picture, or pivot table on a kept sheet reads what is removed or a
           spill reference to a frozen array; slicers, timelines, a Power Pivot data
           model, or pivot tables outside the sheets; .xlsb custom views and records
-          this tool does not know).
+          this tool does not know; with --range, a table, pivot table, auto filter,
+          drawing, comment, control, sparkline, or scenario not fully inside the
+          area, other content that crosses its edge, custom views, or content
+          this tool cannot place on the sheet).
 
         Warnings: manual calculation mode; formulas frozen because they call
         INDIRECT; conditional formats, data validations, or other formulas outside
         the cells that call INDIRECT and were kept unchecked; hyperlinks to removed
-        sheets; formulas frozen because they call functions from the removed VBA
-        project (count), and such formulas kept outside the cells (count); the VBA
-        project was removed; shapes or controls on the kept sheets that no longer
-        run their macros (count); a custom ribbon whose macro
-        buttons no longer work; with --keep-vba, the kept project was not checked
-        and may refer to removed sheets.
+        sheets; with --range, hyperlinks to deleted cells outside the kept areas;
+        formulas frozen because they call functions from the removed VBA project
+        (count), and such formulas kept outside the cells (count); the VBA project
+        was removed; shapes or controls on the kept sheets that no longer run
+        their macros (count); a custom ribbon whose macro buttons no longer work;
+        with --keep-vba, the kept project was not checked and may refer to
+        removed sheets.
 
         The tool does not calculate formulas. Recalculate and save workbooks in
         Excel before use.
@@ -428,6 +454,7 @@ internal static class CliApplication
                 CliCommand.Extract => RunExtract(
                     new SheetExtractionRequest(options.InputPaths, options.OutputDirectory, options.SheetNames)
                     {
+                        KeptRanges = options.KeptRanges,
                         KeepVbaProject = options.KeepVbaProject,
                     },
                     extractor,
@@ -669,6 +696,17 @@ internal static class CliApplication
                     writer.WriteNumber("removedExternalLinks", changes.RemovedExternalLinks);
                     writer.WriteNumber("removedTableFormulaDefinitions", changes.RemovedTableFormulaDefinitions);
                     writer.WriteBoolean("removedVbaProject", changes.RemovedVbaProject);
+                    writer.WriteStartArray("keptRanges");
+                    foreach (SheetRange range in changes.KeptRanges)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("sheet", range.Sheet);
+                        writer.WriteString("range", range.Range.ToString());
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                    writer.WriteNumber("removedCells", changes.RemovedCells);
                 }
                 : null,
             file.Warnings))];

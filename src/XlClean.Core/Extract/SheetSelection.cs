@@ -25,15 +25,25 @@ internal sealed record WorkbookSheet(string Name, WorkbookSheetKind Kind, bool V
 /// <summary>Which sheets of a workbook are kept and which are removed, by workbook position.</summary>
 /// <param name="Kept">Positions of the kept sheets, in workbook order.</param>
 /// <param name="Removed">Positions of every other sheet, in workbook order.</param>
-internal sealed record SheetSelection(IReadOnlyList<int> Kept, IReadOnlyList<int> Removed)
+/// <param name="KeptRanges">The kept range of each limited sheet, by position; every key is a kept sheet.</param>
+internal sealed record SheetSelection(IReadOnlyList<int> Kept, IReadOnlyList<int> Removed, IReadOnlyDictionary<int, CellArea> KeptRanges)
 {
     /// <summary>Matches requested names against the workbook's sheets as Excel compares names.</summary>
+    /// <param name="sheets">Every sheet of the workbook, in workbook order.</param>
+    /// <param name="requestedNames">Every sheet to keep.</param>
+    /// <param name="keptRanges">
+    /// The kept range of each limited sheet, by requested name; every name must also be in
+    /// <paramref name="requestedNames"/>, as <see cref="SheetExtractionRequest"/> ensures.
+    /// </param>
     /// <exception cref="ExtractFailureException">
     /// A requested name is missing (invalid input), names a sheet that is not a worksheet
     /// (unsupported content), or every kept sheet is hidden (invalid input).
     /// </exception>
     /// <exception cref="InvalidDataException">Two workbook sheets share a name.</exception>
-    public static SheetSelection Choose(IReadOnlyList<WorkbookSheet> sheets, IReadOnlyList<string> requestedNames)
+    public static SheetSelection Choose(
+        IReadOnlyList<WorkbookSheet> sheets,
+        IReadOnlyList<string> requestedNames,
+        IReadOnlyDictionary<string, CellArea>? keptRanges = null)
     {
         ArgumentNullException.ThrowIfNull(sheets);
         ArgumentNullException.ThrowIfNull(requestedNames);
@@ -71,9 +81,19 @@ internal sealed record SheetSelection(IReadOnlyList<int> Kept, IReadOnlyList<int
                 "Every sheet to keep is hidden. Keep at least one visible sheet; Excel cannot open a workbook without one.");
         }
 
+        Dictionary<int, CellArea> ranges = [];
+        foreach ((string name, CellArea range) in keptRanges ?? new Dictionary<string, CellArea>())
+        {
+            if (!positions.TryGetValue(name, out int position) || !kept.Contains(position) || !ranges.TryAdd(position, range))
+            {
+                throw new ArgumentException($"The range for sheet '{name}' does not name exactly one kept sheet.", nameof(keptRanges));
+            }
+        }
+
         return new SheetSelection(
             Array.AsReadOnly([.. Enumerable.Range(0, sheets.Count).Where(kept.Contains)]),
-            Array.AsReadOnly([.. Enumerable.Range(0, sheets.Count).Where(index => !kept.Contains(index))]));
+            Array.AsReadOnly([.. Enumerable.Range(0, sheets.Count).Where(index => !kept.Contains(index))]),
+            ranges.AsReadOnly());
     }
 
     private static string Describe(WorkbookSheetKind kind) =>

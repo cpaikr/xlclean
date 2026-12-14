@@ -258,6 +258,107 @@ public sealed class OpenXmlFormulaScannerTests
         Assert.IsTrue(OpenXmlFormulaScanner.Scan(formula, definedName: true).IsUnreadable, formula);
     }
 
+    [TestMethod]
+    [DataRow("A1", "", "A1:A1", "rc:rc")]
+    [DataRow("$B$2", "", "B2:B2", "--:--")]
+    [DataRow("B$2:$C3", "", "B2:C3", "-c:r-")]
+    [DataRow("SUM(Data!A1:C9)", "Data", "A1:C9", "rc:rc")]
+    [DataRow("Data!C9:A1", "Data", "A1:C9", "rc:rc")]
+    [DataRow("Data!$A:$C", "Data", "A1:C1048576", "--:--")]
+    [DataRow("Data!A:C", "Data", "A1:C1048576", "-c:-c")]
+    [DataRow("Data!$3:10", "Data", "A3:XFD10", "--:r-")]
+    [DataRow("'My Sheet'!B2", "My Sheet", "B2:B2", "rc:rc")]
+    [DataRow("Jan:Mar!$A$1", "Jan:Mar", "A1:A1", "--:--")]
+    [DataRow("SUM('Jan 1:Mar 2'!A1:B2)", "Jan 1:Mar 2", "A1:B2", "rc:rc")]
+    public void ReadsTheCellsOfAReference(string formula, string sheet, string cells, string relative)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
+
+        AssertReadable(references);
+        AreaReference area = references.Areas.Single();
+        Assert.AreEqual(sheet, area.Sheet is null ? string.Empty : area.Sheet.Last is null ? area.Sheet.First : $"{area.Sheet.First}:{area.Sheet.Last}");
+        CellArea bounds = new(
+            Math.Min(area.First.Row, area.Last.Row),
+            Math.Min(area.First.Column, area.Last.Column),
+            Math.Max(area.First.Row, area.Last.Row),
+            Math.Max(area.First.Column, area.Last.Column));
+        Assert.AreEqual(cells, bounds.ToString());
+        static string Flags(ReferenceCorner corner) => $"{(corner.RowRelative ? 'r' : '-')}{(corner.ColumnRelative ? 'c' : '-')}";
+        Assert.AreEqual(relative, $"{Flags(area.First)}:{Flags(area.Last)}", formula);
+        Assert.AreEqual(relative.Any(char.IsLetter), area.HasRelativeCoordinate);
+    }
+
+    [TestMethod]
+    public void ReadsEveryReferenceOfAFormula()
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan("A1+Data!B2*SUM(C3:D4)+Rate+[1]Other!A1");
+
+        Assert.AreEqual(3, references.Areas.Count, "A reference to another workbook places no cell of this one.");
+        Assert.IsTrue(references.ReadsExternalWorkbook);
+        Assert.IsFalse(references.ReachesPastArguments);
+        Assert.IsFalse(references.UsesComputedRange);
+    }
+
+    [TestMethod]
+    [DataRow("OFFSET(A1,1,1)")]
+    [DataRow("SUM(offset(Data!A1,0,0,2,2))")]
+    [DataRow("SUMIF($B$2:$B$12,\">0\",$C$10)")]
+    [DataRow("_xlfn.AVERAGEIF(A1:A5,1,B1)", DisplayName = "AVERAGEIF with a future-function prefix")]
+    [DataRow("AVERAGEIF(A1:A5,1,B1)")]
+    [DataRow("LOOKUP(5,A1:A5,B1)")]
+    [DataRow("CELL(\"row\")")]
+    [DataRow("ABSREF(\"R[1]C[1]\",A1)")]
+    [DataRow("ACTIVE.CELL()")]
+    [DataRow("SELECTION()")]
+    public void MarksAFunctionThatReachesPastItsArguments(string formula)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
+
+        AssertReadable(references);
+        Assert.IsTrue(references.ReachesPastArguments, formula);
+    }
+
+    [TestMethod]
+    [DataRow("SUMIFS(C1:C5,B1:B5,\">0\")")]
+    [DataRow("INDEX(A1:B5,2,2)")]
+    [DataRow("VLOOKUP(1,A1:B5,2,FALSE)")]
+    [DataRow("Cells+SUMIF_total", DisplayName = "names that merely contain a listed function's name")]
+    public void OtherFunctionsDoNotReachPastTheirArguments(string formula) =>
+        Assert.IsFalse(OpenXmlFormulaScanner.Scan(formula).ReachesPastArguments, formula);
+
+    [TestMethod]
+    [DataRow("SUM(A1:INDEX(B:B,3))")]
+    [DataRow("SUM(INDEX(A:A,1):B5)")]
+    [DataRow("SUM(Rate:B5)")]
+    [DataRow("SUM(A1:B2:C3)")]
+    [DataRow("SUM(Data!A1:Data!B2)")]
+    public void MarksAComputedRange(string formula)
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan(formula);
+
+        AssertReadable(references);
+        Assert.IsTrue(references.UsesComputedRange, formula);
+    }
+
+    [TestMethod]
+    [DataRow("SUM(A1:B2)")]
+    [DataRow("Data!A:C")]
+    [DataRow("IF(A1,1,2)")]
+    [DataRow("\"a:b\"&A1")]
+    public void AWrittenRangeIsNotComputed(string formula) =>
+        Assert.IsFalse(OpenXmlFormulaScanner.Scan(formula).UsesComputedRange, formula);
+
+    [TestMethod]
+    public void DefinedNameReadsABareSheetMarkAsUnqualified()
+    {
+        FormulaReferences references = OpenXmlFormulaScanner.Scan("!$A$1:$B$2", definedName: true);
+
+        AssertReadable(references);
+        AreaReference area = references.Areas.Single();
+        Assert.IsNull(area.Sheet);
+        Assert.IsFalse(area.HasRelativeCoordinate);
+    }
+
     private static void AssertReadable(FormulaReferences references) =>
         Assert.IsFalse(references.IsUnreadable, "The formula should be readable.");
 }

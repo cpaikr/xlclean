@@ -5,6 +5,8 @@ using System.Diagnostics.CodeAnalysis;
 /// <summary>Describes one immutable batch of sheet extractions.</summary>
 public sealed class SheetExtractionRequest
 {
+    private readonly IReadOnlyDictionary<string, CellArea> keptRanges = new Dictionary<string, CellArea>().AsReadOnly();
+
     /// <summary>Initializes a new sheet-extraction request.</summary>
     /// <param name="inputPaths">Workbook paths to process in order.</param>
     /// <param name="outputDirectory">Directory in which outputs are created.</param>
@@ -61,8 +63,46 @@ public sealed class SheetExtractionRequest
     /// <summary>Gets the destination directory.</summary>
     public string OutputDirectory { get; }
 
-    /// <summary>Gets the worksheets to keep, as requested.</summary>
+    /// <summary>Gets the worksheets to keep, as requested, including the limited ones.</summary>
     public IReadOnlyList<string> SheetNames { get; }
+
+    /// <summary>
+    /// Gets the kept range of each limited sheet, by sheet name; empty by default, which keeps every
+    /// cell of every kept sheet. Cells outside a sheet's range are deleted, and a kept formula
+    /// that may read one becomes its saved value.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// A range is null, or names a sheet that <see cref="SheetNames"/> lacks or that another range
+    /// names, compared as Excel compares names.
+    /// </exception>
+    public IReadOnlyDictionary<string, CellArea> KeptRanges
+    {
+        get => keptRanges;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            Dictionary<string, CellArea> ranges = new(StringComparer.OrdinalIgnoreCase);
+            foreach ((string sheet, CellArea range) in value)
+            {
+                if (range is null)
+                {
+                    throw new ArgumentException($"The range for sheet '{sheet}' is null.", nameof(value));
+                }
+
+                if (!SheetNames.Contains(sheet, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException($"A range is given for sheet '{sheet}', which is not a sheet to keep.", nameof(value));
+                }
+
+                if (!ranges.TryAdd(sheet, range))
+                {
+                    throw new ArgumentException(DuplicateSheetMessage(sheet), nameof(value));
+                }
+            }
+
+            keptRanges = ranges.AsReadOnly();
+        }
+    }
 
     /// <summary>
     /// Gets a value indicating whether each output keeps its source's VBA project unchanged.
@@ -93,7 +133,19 @@ public sealed record SheetExtractionChanges(
     int RemovedDefinedNames,
     int RemovedExternalLinks,
     int RemovedTableFormulaDefinitions,
-    bool RemovedVbaProject);
+    bool RemovedVbaProject)
+{
+    /// <summary>Gets the limited sheets, in workbook order with their workbook spelling, and their kept ranges.</summary>
+    public IReadOnlyList<SheetRange> KeptRanges { get; init; } = [];
+
+    /// <summary>Gets the number of cells deleted from kept sheets because they lie outside a kept range.</summary>
+    public int RemovedCells { get; init; }
+}
+
+/// <summary>A limited sheet and its kept range.</summary>
+/// <param name="Sheet">The sheet name with its workbook spelling.</param>
+/// <param name="Range">The cells the sheet keeps.</param>
+public sealed record SheetRange(string Sheet, CellArea Range);
 
 /// <summary>The observable outcome for one input workbook.</summary>
 /// <param name="Changes">What changed; null exactly when the workbook failed.</param>
@@ -195,6 +247,12 @@ public static class SheetExtractionEngine
     /// <summary>Phrase in the warning for hyperlinks to removed sheets, whose first number is their count.</summary>
     public const string HyperlinkWarningPhrase = "point to removed sheets";
 
+    /// <summary>
+    /// Phrase in the warning for hyperlinks on kept cells to cells of kept sheets that were deleted
+    /// because they lie outside a kept range, whose first number is their count.
+    /// </summary>
+    public const string HyperlinkOutsideRangeWarningPhrase = "point to cells outside the kept ranges";
+
     /// <summary>Phrase in the warning for a VBA project removed from the output, the default.</summary>
     public const string VbaProjectRemovedWarningPhrase = "VBA project was removed";
 
@@ -270,6 +328,9 @@ public static class SheetExtractionEngine
     internal static string HyperlinkWarning(int count) =>
         $"{count} hyperlinks {HyperlinkWarningPhrase} and no longer lead anywhere.";
 
+    internal static string HyperlinkOutsideRangeWarning(int count) =>
+        $"{count} hyperlinks {HyperlinkOutsideRangeWarningPhrase}, which were deleted, so they lead to empty cells.";
+
     internal static string VbaProjectRemovedWarning() =>
         $"The {VbaProjectRemovedWarningPhrase}; pass --keep-vba to keep it.";
 
@@ -303,6 +364,12 @@ public static class SheetExtractionEngine
             outcome.Changes?.Changes,
             outcome.Changes?.Warnings ?? Array.Empty<string>())));
 
+    /// <summary>What a verifier found, for the engine to compare with what the transform reported.</summary>
+    /// <param name="RemovedVbaProject">Whether the source had a VBA project that the output no longer has.</param>
+    /// <param name="KeptRanges">The limited sheets, in workbook order with their workbook spelling, and their ranges.</param>
+    /// <param name="RemovedCells">The source cells of kept sheets that the output does not have.</param>
+    internal sealed record ExtractVerification(bool RemovedVbaProject, IReadOnlyList<SheetRange> KeptRanges, int RemovedCells);
+
     /// <summary>What the operation reports for a published workbook.</summary>
     /// <param name="IndirectLocations">
     /// Kept formulas outside the cells (conditional formats, data validations, and the like) that
@@ -331,8 +398,13 @@ public static class SheetExtractionEngine
         public SheetExtractionReport Transform(WorkbookFile file, CancellationToken cancellationToken)
         {
             SheetExtractionReport report = file.Format == WorkbookFormat.Binary
-                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeepVbaProject, cancellationToken)
-                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(file, request.SheetNames, request.KeepVbaProject, cancellationToken));
+                ? XlsbSheetExtractor.Transform(file, request.SheetNames, request.KeptRanges, request.KeepVbaProject, cancellationToken)
+                : DescribingMalformedPackage(() => OpenXmlSheetExtractor.Transform(
+                    file,
+                    request.SheetNames,
+                    request.KeptRanges,
+                    request.KeepVbaProject,
+                    cancellationToken));
             List<string> warnings = [.. report.Warnings];
             if (report.IndirectLocations > 0)
             {
@@ -349,16 +421,39 @@ public static class SheetExtractionEngine
 
         public void Verify(WorkbookFile file, SheetExtractionReport changes, CancellationToken cancellationToken)
         {
-            bool removedVbaProject = file.Format == WorkbookFormat.Binary
-                ? XlsbExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, request.KeepVbaProject, changes.Changes, cancellationToken)
-                : DescribingMalformedPackage(() =>
-                    OpenXmlExtractVerifier.Verify(file.InputPath, file.Path, request.SheetNames, request.KeepVbaProject, cancellationToken));
+            ExtractVerification verified = file.Format == WorkbookFormat.Binary
+                ? XlsbExtractVerifier.Verify(
+                    file.InputPath,
+                    file.Path,
+                    request.SheetNames,
+                    request.KeptRanges,
+                    request.KeepVbaProject,
+                    changes.Changes,
+                    cancellationToken)
+                : DescribingMalformedPackage(() => OpenXmlExtractVerifier.Verify(
+                    file.InputPath,
+                    file.Path,
+                    request.SheetNames,
+                    request.KeptRanges,
+                    request.KeepVbaProject,
+                    cancellationToken));
 
-            // The JSON result reports this flag, so it is checked like the counts the verifiers check.
-            if (removedVbaProject != changes.Changes.RemovedVbaProject)
+            // The JSON result reports these, so they are checked like the counts the verifiers check.
+            if (verified.RemovedVbaProject != changes.Changes.RemovedVbaProject)
             {
                 throw new ExtractVerificationException(
-                    $"The VBA project was {(removedVbaProject ? string.Empty : "not ")}removed, but the extraction reported otherwise.");
+                    $"The VBA project was {(verified.RemovedVbaProject ? string.Empty : "not ")}removed, but the extraction reported otherwise.");
+            }
+
+            if (!verified.KeptRanges.SequenceEqual(changes.Changes.KeptRanges))
+            {
+                throw new ExtractVerificationException("The extraction reported other kept ranges than the request and the workbook give.");
+            }
+
+            if (verified.RemovedCells != changes.Changes.RemovedCells)
+            {
+                throw new ExtractVerificationException(
+                    $"{verified.RemovedCells} source cells are missing from the output, but the extraction reported {changes.Changes.RemovedCells}.");
             }
         }
 

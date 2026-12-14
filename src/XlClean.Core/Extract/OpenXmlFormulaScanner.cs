@@ -25,6 +25,14 @@ using System.Text;
 /// too, because a LAMBDA defined name is called like a function.
 /// </para>
 /// <para>
+/// Every cell, area, column, and row reference of this workbook is reported as a rectangle with
+/// its sheet prefix or none and a relative flag per coordinate, so a kept range can be judged
+/// (plans/extract-range.md). Two literal corners joined by <c>:</c> are one area. Any other use of
+/// the range operator is reported as a computed range, and a call to <c>OFFSET</c>, <c>SUMIF</c>,
+/// or another function of <see cref="ExcelFunctionNames.ReachingPastArguments"/> as reaching past
+/// its arguments, since none of them writes the extent it reads.
+/// </para>
+/// <para>
 /// The spill operator is reported in both forms: <c>_xlfn.ANCHORARRAY(A1)</c>, as Excel stores it
 /// in every part, and <c>A1#</c>. A defined name's definition may also start a reference with a
 /// bare <c>!</c> (<c>!$A$1</c>), which means the sheet the name is used on and carries no sheet
@@ -33,8 +41,6 @@ using System.Text;
 /// </remarks>
 internal static class OpenXmlFormulaScanner
 {
-    private const int MaximumColumn = 16_384;
-    private const int MaximumRow = 1_048_576;
 
     // Longest first, so a prefix never wins over the literal it starts.
     private static readonly string[] ErrorLiterals =
@@ -84,33 +90,64 @@ internal static class OpenXmlFormulaScanner
         return new Scanner(formula, definedName).Run();
     }
 
-    internal static bool IsCellReference(string word)
+    internal static bool IsCellReference(string word) => TryParseCell(word, out _);
+
+    // [$]letters[$]digits
+    private static bool TryParseCell(string word, out ReferenceCorner corner)
     {
-        int index = SkipDollar(word, 0);
+        corner = default;
+        int index = SkipDollar(word, 0, out bool columnRelative);
         int letters = ReadColumn(word, ref index, out int column);
         if (letters == 0)
         {
             return false;
         }
 
-        index = SkipDollar(word, index);
-        return ReadRow(word, ref index, out int row) && index == word.Length && column <= MaximumColumn && row <= MaximumRow;
+        index = SkipDollar(word, index, out bool rowRelative);
+        if (!ReadRow(word, ref index, out int row) || index != word.Length || column > CellArea.MaximumColumn || row > CellArea.MaximumRow)
+        {
+            return false;
+        }
+
+        corner = new ReferenceCorner(row, column, rowRelative, columnRelative);
+        return true;
     }
 
-    private static bool IsColumn(string word)
+    // [$]letters, as one end of a whole-column reference; the rows are fixed at the sheet's extent.
+    private static bool TryParseColumn(string word, bool last, out ReferenceCorner corner)
     {
-        int index = SkipDollar(word, 0);
-        return ReadColumn(word, ref index, out int column) > 0 && index == word.Length && column <= MaximumColumn;
+        corner = default;
+        int index = SkipDollar(word, 0, out bool relative);
+        if (ReadColumn(word, ref index, out int column) == 0 || index != word.Length || column > CellArea.MaximumColumn)
+        {
+            return false;
+        }
+
+        corner = new ReferenceCorner(last ? CellArea.MaximumRow : 1, column, RowRelative: false, ColumnRelative: relative);
+        return true;
     }
 
-    private static bool IsRow(string word)
+    // [$]digits, as one end of a whole-row reference; the columns are fixed at the sheet's extent.
+    private static bool TryParseRow(string word, bool last, out ReferenceCorner corner)
     {
-        int index = SkipDollar(word, 0);
-        return ReadRow(word, ref index, out int row) && index == word.Length && row <= MaximumRow;
+        corner = default;
+        int index = SkipDollar(word, 0, out bool relative);
+        if (!ReadRow(word, ref index, out int row) || index != word.Length || row > CellArea.MaximumRow)
+        {
+            return false;
+        }
+
+        corner = new ReferenceCorner(row, last ? CellArea.MaximumColumn : 1, RowRelative: relative, ColumnRelative: false);
+        return true;
     }
 
-    private static int SkipDollar(string word, int index) =>
-        index < word.Length && word[index] == '$' ? index + 1 : index;
+    private static bool IsRow(string word) => TryParseRow(word, last: false, out _);
+
+    private static int SkipDollar(string word, int index, out bool relative)
+    {
+        relative = !(index < word.Length && word[index] == '$');
+        return relative ? index : index + 1;
+    }
 
     private static int ReadColumn(string word, ref int index, out int column)
     {
@@ -160,6 +197,8 @@ internal static class OpenXmlFormulaScanner
         return true;
     }
 
+    private delegate bool TryParseCorner(string word, out ReferenceCorner corner);
+
     private sealed class Scanner(string text, bool definedName)
     {
         private readonly FormulaReferences.Builder result = new();
@@ -207,7 +246,13 @@ internal static class OpenXmlFormulaScanner
                     return Bracket();
                 case '!' when definedName:
                     return CurrentSheetReference();
-                case '{' or '}' or ',' or ';' or '(' or ')' or '+' or '-' or '*' or '/' or '^' or '&' or '=' or '<' or '>' or '%' or ':' or '@':
+                case ':':
+                    // Not part of a literal area, a 3-D prefix, or a column or row range, all of
+                    // which are read with their first word: an operand is computed.
+                    result.MarkComputedRange();
+                    position++;
+                    return true;
+                case '{' or '}' or ',' or ';' or '(' or ')' or '+' or '-' or '*' or '/' or '^' or '&' or '=' or '<' or '>' or '%' or '@':
                     position++;
                     return true;
                 default:
@@ -306,6 +351,11 @@ internal static class OpenXmlFormulaScanner
                     result.MarkSpill();
                 }
 
+                if (ExcelFunctionNames.ReachesPastArguments(function))
+                {
+                    result.MarkReachesPastArguments();
+                }
+
                 MarkIfUserDefined(word);
 
                 result.AddName(new NameReference(null, word));
@@ -335,10 +385,7 @@ internal static class OpenXmlFormulaScanner
             }
 
             string word = ReadWord();
-            return (IsCellReference(word) ||
-                    (IsColumn(word) && Peek == ':' && TryConsumeRangeEnd(IsColumn)) ||
-                    (IsRow(word) && Peek == ':' && TryConsumeRangeEnd(IsRow))) &&
-                MarkReference();
+            return Reference(word, sheet: null, external: false) && MarkReference();
         }
 
         // At ':' after a word: "First:Last!" is a 3-D prefix; anything else is a range operator
@@ -362,15 +409,22 @@ internal static class OpenXmlFormulaScanner
             return false;
         }
 
-        private bool TryConsumeRangeEnd(Func<string, bool> accepts)
+        // At ':' after a reference's first corner: consumes the second when it parses.
+        private bool TryConsumeRangeEnd(TryParseCorner parse, out ReferenceCorner corner)
         {
+            corner = default;
+            if (Peek != ':')
+            {
+                return false;
+            }
+
             int end = position + 1;
             while (end < text.Length && IsWordCharacter(text[end]))
             {
                 end++;
             }
 
-            if (end > position + 1 && accepts(text[(position + 1)..end]))
+            if (end > position + 1 && parse(text[(position + 1)..end], out corner))
             {
                 position = end;
                 return true;
@@ -379,12 +433,41 @@ internal static class OpenXmlFormulaScanner
             return false;
         }
 
+        // A cell or area (A1, A1:B2), a column range (A:C), or a row range (1:3) starting with
+        // word, reported unless it is in another workbook. A column or row needs its second end.
+        private bool Reference(string word, SheetSpan? sheet, bool external)
+        {
+            ReferenceCorner first;
+            ReferenceCorner last;
+            if (TryParseCell(word, out first))
+            {
+                if (!TryConsumeRangeEnd(TryParseCell, out last))
+                {
+                    last = first;
+                }
+            }
+            else if (!(TryParseColumn(word, last: false, out first) &&
+                    TryConsumeRangeEnd((string end, out ReferenceCorner corner) => TryParseColumn(end, last: true, out corner), out last)) &&
+                !(TryParseRow(word, last: false, out first) &&
+                    TryConsumeRangeEnd((string end, out ReferenceCorner corner) => TryParseRow(end, last: true, out corner), out last)))
+            {
+                return false;
+            }
+
+            if (!external)
+            {
+                result.AddArea(new AreaReference(sheet, first, last));
+            }
+
+            return true;
+        }
+
         // A word that is not a prefix, a call, or a table: a reference, a literal, or a name.
         private bool Classify(string word, SheetSpan? qualifier, bool external)
         {
             if (char.IsAsciiDigit(word[0]) || word[0] == '.')
             {
-                if (IsRow(word) && Peek == ':' && TryConsumeRangeEnd(IsRow))
+                if (IsRow(word) && Reference(word, qualifier, external))
                 {
                     return MarkReference();
                 }
@@ -392,9 +475,7 @@ internal static class OpenXmlFormulaScanner
                 return qualifier is null && !external && ReadNumber(word);
             }
 
-            if (IsCellReference(word) ||
-                (IsColumn(word) && Peek == ':' && TryConsumeRangeEnd(IsColumn)) ||
-                (IsRow(word) && Peek == ':' && TryConsumeRangeEnd(IsRow)))
+            if (Reference(word, qualifier, external))
             {
                 return MarkReference();
             }

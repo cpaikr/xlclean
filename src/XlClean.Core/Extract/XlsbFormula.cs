@@ -63,24 +63,75 @@ internal readonly record struct XlsbSheetToken(int Offset, int Ixti, uint? ListI
 /// <param name="Ixti">For PtgNameX, the index into BrtExternSheet.rgXti; null for PtgName.</param>
 internal readonly record struct XlsbNameToken(int Offset, uint NameIndex, int? Ixti);
 
+/// <summary>A cell, area, column, or row token and the rectangle it covers.</summary>
+/// <param name="Ixti">For the 3-D forms, the index into BrtExternSheet.rgXti; null for the formula's own sheet.</param>
+internal sealed record XlsbAreaToken(int? Ixti, ReferenceCorner First, ReferenceCorner Last);
+
+/// <summary>Where a formula is used, which decides what its relative coordinates mean.</summary>
+/// <param name="Row">The one-based row of the cell the formula is written for.</param>
+/// <param name="Column">The one-based column of that cell.</param>
+/// <param name="Offsets">
+/// The formula is a shared formula, or a conditional-format or validation formula, where the 3-D
+/// tokens store a relative coordinate as an offset from that cell, as PtgRefN and PtgAreaN always
+/// do (Excel 16, 2026-12-14: <c>=Other!B2&gt;0</c> on C3:D4 is PtgRef3d with row 0xFFFFF and column
+/// 0x3FFF, both relative, which is −1 and −1). A plain PtgRef or PtgArea with a relative coordinate
+/// in such a formula is not confirmed either way, so both readings are reported.
+/// </param>
+/// <param name="Shared">
+/// The formula is a shared formula, whose 3-D tokens were not seen in a workbook Excel saved: a
+/// relative coordinate in one is read both as an offset and as written.
+/// </param>
+internal readonly record struct XlsbFormulaOrigin(int Row, int Column, bool Offsets = false, bool Shared = false);
+
 /// <summary>What the token walker found in one formula.</summary>
 internal sealed class XlsbTokens
 {
+    /// <summary>
+    /// A coordinate whose cell is not known. It stays below 1 after any shift a formula can have,
+    /// so the taint model never finds it inside a kept range.
+    /// </summary>
+    public const int UnknownCoordinate = int.MinValue / 4;
+
     private XlsbTokens(
         IReadOnlyList<XlsbSheetToken> sheets,
         IReadOnlyList<XlsbNameToken> names,
+        IReadOnlyList<XlsbAreaToken> areas,
         bool callsSheetDependentFunction,
+        bool reachesPastArguments,
+        bool usesComputedRange,
         int nameCalls,
         uint? sharedRow,
         string? unreadableReason)
     {
         Sheets = sheets;
         Names = names;
+        Areas = areas;
         CallsSheetDependentFunction = callsSheetDependentFunction;
+        ReachesPastArguments = reachesPastArguments;
+        UsesComputedRange = usesComputedRange;
         NameCalls = nameCalls;
         SharedRow = sharedRow;
         UnreadableReason = unreadableReason;
     }
+
+    /// <summary>
+    /// Gets the cell, area, column, and row references with their one-based corners. A coordinate
+    /// whose cell is not known, such as a relative offset without an origin or a row past the sheet,
+    /// is reported as <see cref="UnknownCoordinate"/>, which no kept range contains under any shift.
+    /// </summary>
+    public IReadOnlyList<XlsbAreaToken> Areas { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the formula calls, by PtgFunc or PtgFuncVar, a function whose
+    /// result or reads can reach cells outside its arguments (<see cref="ExcelFunctionNames.ReachingPastArguments"/>).
+    /// </summary>
+    public bool ReachesPastArguments { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the formula uses PtgRange (2.5.98.70), the range operator
+    /// over computed operands; Excel writes a literal range as one PtgArea.
+    /// </summary>
+    public bool UsesComputedRange { get; }
 
     /// <summary>Gets the tokens that read a sheet through an Xti.</summary>
     public IReadOnlyList<XlsbSheetToken> Sheets { get; }
@@ -120,14 +171,22 @@ internal sealed class XlsbTokens
     /// table (2.5.98.16) and each token's page. An unknown token stops the walk and makes the
     /// formula unreadable; the caller freezes it or fails the file.
     /// </summary>
-    public static XlsbTokens Walk(ReadOnlySpan<byte> rgce)
+    /// <param name="rgce">The token stream.</param>
+    /// <param name="origin">
+    /// Where the formula is used; null when it has no cell of its own, as for a defined name, so
+    /// its relative offsets cover no known cell.
+    /// </param>
+    public static XlsbTokens Walk(ReadOnlySpan<byte> rgce, XlsbFormulaOrigin? origin = null)
     {
         List<XlsbSheetToken> sheets = [];
         List<XlsbNameToken> names = [];
+        List<XlsbAreaToken> areas = [];
         bool sheetDependent = false;
+        bool reachesPastArguments = false;
+        bool computedRange = false;
         int nameCalls = 0;
 
-        XlsbTokens Unreadable(string reason) => new([], [], false, 0, null, reason);
+        XlsbTokens Unreadable(string reason) => new([], [], [], false, false, false, 0, null, reason);
 
         if (rgce.Length == 0)
         {
@@ -138,7 +197,7 @@ internal sealed class XlsbTokens
         if (rgce[0] == 0x01)
         {
             return rgce.Length == 5
-                ? new XlsbTokens([], [], false, 0, BinaryPrimitives.ReadUInt32LittleEndian(rgce[1..]), null)
+                ? new XlsbTokens([], [], [], false, false, false, 0, BinaryPrimitives.ReadUInt32LittleEndian(rgce[1..]), null)
                 : Unreadable("a shared-formula token is not the whole formula");
         }
 
@@ -168,6 +227,10 @@ internal sealed class XlsbTokens
                 case 0x18:
                     // PtgSxName names a pivot field and is valid only in pivot formulas.
                     return Unreadable("a pivot-field token is outside a pivot formula");
+
+                case 0x11:
+                    computedRange = true;
+                    break;
             }
 
             if (ptg is >= 0x20 and < 0x80)
@@ -180,6 +243,7 @@ internal sealed class XlsbTokens
                         // same, which can only freeze more.
                         ushort iftab = BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]);
                         sheetDependent |= IsSheetDependent(iftab);
+                        reachesPastArguments |= ExcelFunctionNames.ReachesPastArguments(iftab);
                         nameCalls += iftab == NameCall ? 1 : 0;
                         break;
 
@@ -192,7 +256,19 @@ internal sealed class XlsbTokens
                         }
 
                         sheetDependent |= IsSheetDependent(tab);
+                        reachesPastArguments |= ExcelFunctionNames.ReachesPastArguments(tab);
                         nameCalls += tab == NameCall ? 1 : 0;
+                        break;
+
+                    case 0x04 or 0x05:
+                        // PtgRef (2.5.98.84), PtgArea (2.5.98.21): RgceLoc or RgceArea.
+                        AddArea(areas, null, rgce[(offset + 1)..], ptg & 0x1F, offsetForm: false, origin);
+                        break;
+
+                    case 0x0C or 0x0D:
+                        // PtgRefN (2.5.98.85), PtgAreaN (2.5.98.22): RgceLocRel or RgceAreaRel,
+                        // whose relative coordinates are offsets from the cell the formula is used in.
+                        AddArea(areas, null, rgce[(offset + 1)..], (ptg & 0x1F) - 0x08, offsetForm: true, origin);
                         break;
 
                     case 0x03:
@@ -208,8 +284,21 @@ internal sealed class XlsbTokens
                             BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..])));
                         break;
 
-                    case 0x1A or 0x1B or 0x1C or 0x1D:
-                        // PtgRef3d, PtgArea3d, PtgRefErr3d, PtgAreaErr3d: ixti (2) first.
+                    case 0x1A or 0x1B:
+                        // PtgRef3d (2.5.98.87), PtgArea3d (2.5.98.23): ixti (2), then RgceLoc or
+                        // RgceArea, or their offset forms in a formula that stores offsets.
+                        ushort ixti = BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]);
+                        sheets.Add(new XlsbSheetToken(offset + 1, ixti, null));
+                        AddArea(areas, ixti, rgce[(offset + 3)..], (ptg & 0x1F) - 0x16, offsetForm: origin?.Offsets == true, origin);
+                        if (origin is { Shared: true } shared)
+                        {
+                            AddArea(areas, ixti, rgce[(offset + 3)..], (ptg & 0x1F) - 0x16, offsetForm: false, shared with { Offsets = false });
+                        }
+
+                        break;
+
+                    case 0x1C or 0x1D:
+                        // PtgRefErr3d, PtgAreaErr3d: ixti (2) first; they read no cell.
                         sheets.Add(new XlsbSheetToken(offset + 1, BinaryPrimitives.ReadUInt16LittleEndian(rgce[(offset + 1)..]), null));
                         break;
                 }
@@ -218,7 +307,16 @@ internal sealed class XlsbTokens
             offset += length;
         }
 
-        return new XlsbTokens(sheets.AsReadOnly(), names.AsReadOnly(), sheetDependent, nameCalls, null, null);
+        return new XlsbTokens(
+            sheets.AsReadOnly(),
+            names.AsReadOnly(),
+            areas.AsReadOnly(),
+            sheetDependent,
+            reachesPastArguments,
+            computedRange,
+            nameCalls,
+            null,
+            null);
     }
 
     /// <summary>
@@ -238,6 +336,70 @@ internal sealed class XlsbTokens
 
     // Ftab (2.5.98.10): "user-defined function (UDF) or future function".
     private const int NameCall = 0x00FF;
+
+    // RgceLoc's column field (2.5.97.90): col (14 bits), fColRel (bit 14), fRwRel (bit 15).
+    private const int ColumnMask = 0x3FFF;
+    private const int ColumnRelative = 0x4000;
+    private const int RowRelative = 0x8000;
+
+    /// <summary>
+    /// Adds the rectangle of a PtgRef or PtgArea operand: RgceLoc (2.5.97.90, row 4, column 2) or
+    /// RgceArea (2.5.97.89, rowFirst 4, rowLast 4, columnFirst 2, columnLast 2), or the offset forms
+    /// RgceLocRel and RgceAreaRel, laid out the same.
+    /// </summary>
+    /// <param name="kind">0x04 for a cell, 0x05 for an area.</param>
+    /// <param name="offsetForm">Relative coordinates are offsets from <paramref name="origin"/>.</param>
+    private static void AddArea(List<XlsbAreaToken> areas, int? ixti, ReadOnlySpan<byte> operand, int kind, bool offsetForm, XlsbFormulaOrigin? origin)
+    {
+        (uint firstRow, uint lastRow, ushort firstColumn, ushort lastColumn) = kind == 0x04
+            ? (BinaryPrimitives.ReadUInt32LittleEndian(operand), BinaryPrimitives.ReadUInt32LittleEndian(operand),
+                BinaryPrimitives.ReadUInt16LittleEndian(operand[4..]), BinaryPrimitives.ReadUInt16LittleEndian(operand[4..]))
+            : (BinaryPrimitives.ReadUInt32LittleEndian(operand), BinaryPrimitives.ReadUInt32LittleEndian(operand[4..]),
+                BinaryPrimitives.ReadUInt16LittleEndian(operand[8..]), BinaryPrimitives.ReadUInt16LittleEndian(operand[10..]));
+
+        areas.Add(new XlsbAreaToken(
+            ixti,
+            Corner(firstRow, firstColumn, offsetForm, origin),
+            Corner(lastRow, lastColumn, offsetForm, origin)));
+
+        // Where only the offset reading is confirmed, a plain token with a relative coordinate is
+        // also read as an offset; both rectangles must then be inside.
+        bool relative = ((firstColumn | lastColumn) & (ColumnRelative | RowRelative)) != 0;
+        if (!offsetForm && origin?.Offsets == true && relative)
+        {
+            areas.Add(new XlsbAreaToken(
+                ixti,
+                Corner(firstRow, firstColumn, offsetForm: true, origin),
+                Corner(lastRow, lastColumn, offsetForm: true, origin)));
+        }
+    }
+
+    // A one-based corner. An absolute coordinate is zero-based in the token; a relative one in the
+    // offset form is a signed offset, 20 bits for a row (Excel writes −1 as 0x000FFFFF) and
+    // 14 bits for a column, from the origin. Anything else is an unknown coordinate.
+    private static ReferenceCorner Corner(uint row, ushort column, bool offsetForm, XlsbFormulaOrigin? origin)
+    {
+        bool rowRelative = (column & RowRelative) != 0;
+        bool columnRelative = (column & ColumnRelative) != 0;
+        int columnValue = column & ColumnMask;
+
+        int rowNumber;
+        if (offsetForm && rowRelative)
+        {
+            // The offset is 20 bits wide; the twelve bits above must only extend its sign.
+            int offset = (int)(row << 12) >> 12;
+            rowNumber = origin is { } cell && (row >> 20 == 0 || row >> 20 == 0xFFF) ? cell.Row + offset : UnknownCoordinate;
+        }
+        else
+        {
+            rowNumber = row < CellArea.MaximumRow ? (int)row + 1 : UnknownCoordinate;
+        }
+
+        int columnNumber = offsetForm && columnRelative
+            ? origin is { } at ? at.Column + ((columnValue << 18) >> 18) : UnknownCoordinate
+            : columnValue + 1;
+        return new ReferenceCorner(rowNumber, columnNumber, rowRelative, columnRelative);
+    }
 
     // Ftab (2.5.98.10): NAMES 0x007A, GET.DEF 0x0091, TEXTREF 0x0093, INDIRECT 0x0094,
     // GET.CELL 0x00B9, GET.DOCUMENT 0x00BC, EVALUATE 0x0101, GET.WORKBOOK 0x010C. SHEET and SHEETS
