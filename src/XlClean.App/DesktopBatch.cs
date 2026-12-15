@@ -2,6 +2,8 @@ namespace XlClean.App;
 
 using System.Diagnostics.CodeAnalysis;
 using XlClean.Core;
+using XlClean.Core.Extract;
+using XlClean.Core.Profiles;
 
 /// <summary>The cleanup the desktop app runs on every file in a batch.</summary>
 internal enum DesktopOperation
@@ -11,9 +13,15 @@ internal enum DesktopOperation
 
     /// <summary>Remove unused styles and merge identical cell formats (<c>xlclean styles</c>).</summary>
     Styles,
+
+    /// <summary>Keep selected sheets and ranges (<c>xlclean extract</c>).</summary>
+    Extract,
+
+    /// <summary>Run a workbook's own cleaning profile (<c>xlclean run</c>).</summary>
+    Profile,
 }
 
-/// <summary>One input's outcome, in the shape the form and summary need for either operation.</summary>
+/// <summary>One input's outcome for the form and summary.</summary>
 /// <param name="Changes">Style counts for a published style cleanup; null otherwise.</param>
 internal sealed record DesktopFileResult(
     string InputPath,
@@ -24,12 +32,18 @@ internal sealed record DesktopFileResult(
     IReadOnlyList<string> Warnings)
 {
     public bool Succeeded => FailureKind == WorkbookFailureKind.None;
+
+    public SheetExtractionChanges? Extraction { get; init; }
+
+    public ProfileRunChanges? Profile { get; init; }
 }
 
 /// <summary>Per-file outcomes of one desktop batch in request order.</summary>
 internal sealed class DesktopBatchResult(IEnumerable<DesktopFileResult> files)
 {
     public static DesktopBatchResult Empty { get; } = new([]);
+
+    public DesktopOperation Operation { get; init; }
 
     public IReadOnlyList<DesktopFileResult> Files { get; } = Array.AsReadOnly(files.ToArray());
 
@@ -89,6 +103,32 @@ internal static class DesktopBatchJobs
             }
         };
 
+    public static DesktopBatchRunner Extract(SheetExtractionRequest request) =>
+        async (progress, cancellationToken) =>
+        {
+            try
+            {
+                return From(await SheetExtractionEngine.ExtractAsync(request, progress, cancellationToken));
+            }
+            catch (SheetExtractionCanceledException exception)
+            {
+                throw new DesktopBatchCanceledException(From(exception.CompletedResult), exception);
+            }
+        };
+
+    public static DesktopBatchRunner RunProfile(ProfileRunRequest request) =>
+        async (progress, cancellationToken) =>
+        {
+            try
+            {
+                return From(await ProfileEngine.RunAsync(request, progress, cancellationToken));
+            }
+            catch (ProfileBatchCanceledException<ProfileRunChanges> exception)
+            {
+                throw new DesktopBatchCanceledException(From(exception.Completed), exception);
+            }
+        };
+
     internal static DesktopBatchResult From(FormulaRemovalBatchResult result) =>
         new(result.Files.Select(file => new DesktopFileResult(
             file.InputPath,
@@ -105,5 +145,32 @@ internal static class DesktopBatchJobs
             file.FailureKind,
             file.ErrorMessage,
             file.Changes,
-            file.Warnings)));
+            file.Warnings)))
+        { Operation = DesktopOperation.Styles };
+
+    internal static DesktopBatchResult From(SheetExtractionBatchResult result) =>
+        new(result.Files.Select(file => new DesktopFileResult(
+            file.InputPath,
+            file.OutputPath,
+            file.FailureKind,
+            file.ErrorMessage,
+            Changes: null,
+            file.Warnings)
+        {
+            Extraction = file.Changes,
+        }))
+        { Operation = DesktopOperation.Extract };
+
+    internal static DesktopBatchResult From(IReadOnlyList<ProfileFileResult<ProfileRunChanges>> files) =>
+        new(files.Select(file => new DesktopFileResult(
+            file.InputPath,
+            file.OutputPath,
+            file.FailureKind,
+            file.ErrorMessage,
+            Changes: null,
+            file.Warnings)
+        {
+            Profile = file.Report,
+        }))
+        { Operation = DesktopOperation.Profile };
 }

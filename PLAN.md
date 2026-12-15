@@ -95,7 +95,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
   and then freezes kept cell formulas that call functions of the removed
   project.
 - [x] Release 4.3.0 with `extract` in Core and the CLI (2026-12-14).
-- [ ] Add `extract` to the GUI.
+- [x] Add whole-sheet and range extraction with optional VBA retention
+  to the GUI (unreleased).
 - [x] Design `extract --range`: keep one rectangle of a kept sheet and freeze
   what reads the rest ([plans/extract-range.md](plans/extract-range.md),
   2026-12-14).
@@ -113,7 +114,8 @@ files, without modifying source workbooks or overwriting earlier outputs.
 - [x] `xlclean run --profile`, and a warning when the output of `values`,
   `styles`, or `extract` still holds the `_xlclean` sheet.
 - [x] Release 4.5.0 with `run` and `profiles` (2026-12-14).
-- [ ] Add a profile picker to the GUI.
+- [x] Preview workbook rules and run a selected profile in the GUI
+  with optional metadata retention (unreleased).
 
 ## Product constraints
 

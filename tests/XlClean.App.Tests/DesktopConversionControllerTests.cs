@@ -3,6 +3,8 @@ namespace XlClean.App.Tests;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XlClean.App;
 using XlClean.Core;
+using XlClean.Core.Extract;
+using XlClean.Core.Profiles;
 
 [TestClass]
 public sealed class DesktopConversionControllerTests
@@ -122,6 +124,37 @@ public sealed class DesktopConversionControllerTests
 
         Assert.AreSame(expected, outcome.Result);
         Assert.IsFalse(controller.IsRunning);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ExtractionAndProfileRetainCompletedFailuresOnCancellation(bool profile)
+    {
+        string output = Path.GetTempPath();
+        string[] inputs = [Path.Combine(output, $"{Guid.NewGuid():N}.xlsx"), "Next.xlsx"];
+        DesktopBatchRunner runner = profile
+            ? DesktopBatchJobs.RunProfile(new ProfileRunRequest(inputs, output, "client"))
+            : DesktopBatchJobs.Extract(new SheetExtractionRequest(inputs, output, ["Report"]));
+        using CancellationTokenSource cancellation = new();
+
+        DesktopBatchCanceledException exception = await Assert.ThrowsExactlyAsync<DesktopBatchCanceledException>(
+            () => runner(new CancelAfterFile(cancellation), cancellation.Token));
+
+        Assert.AreEqual(profile ? DesktopOperation.Profile : DesktopOperation.Extract, exception.CompletedResult.Operation);
+        Assert.AreEqual(inputs[0], exception.CompletedResult.Files.Single().InputPath);
+        Assert.AreEqual(1, exception.CompletedResult.FailedCount);
+    }
+
+    private sealed class CancelAfterFile(CancellationTokenSource cancellation) : IProgress<WorkbookProgress>
+    {
+        public void Report(WorkbookProgress value)
+        {
+            if (value.Stage == WorkbookStage.CompletedFile)
+            {
+                cancellation.Cancel();
+            }
+        }
     }
 
     [TestMethod]
