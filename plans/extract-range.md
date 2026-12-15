@@ -40,7 +40,7 @@ Made by the owner on 2026-12-14.
 | Objects outside the range | A table, pivot table, chart, picture, shape, comment, or control that is not fully inside the range fails the file. Removing them per kind can follow. |
 | Whole columns and rows | A reference such as `A:A` to a limited sheet freezes unless the range itself covers that whole extent. |
 | Formats | `.xlsx`, `.xlsm`, and `.xlsb` in the same release. |
-| Scope | Core and CLI. The GUI follows with the rest of `extract`. |
+| Scope | Core, CLI and GUI (GUI unreleased). |
 
 ## Terms
 

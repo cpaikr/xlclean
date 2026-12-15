@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using XlClean.Core;
+using XlClean.Core.Extract;
 using XlClean.Core.Profiles;
 
 /// <summary>
@@ -102,7 +103,29 @@ internal static partial class BatchSummaryFormatter
             summary.Append('\n');
             summary.Append("• ");
             summary.Append(FormatOptionalPath(file.OutputPath));
-            if (file.Changes is { } changes)
+            if ((file.Extraction ?? file.Profile?.Extract) is { } extract)
+            {
+                summary.Append("\n  ");
+                if (file.Profile is { } profile)
+                {
+                    summary.Append(CultureInfo.InvariantCulture, $"프로필 {FormatMessage(profile.Profile)} · ");
+                }
+
+                summary.Append(CultureInfo.InvariantCulture, $"시트 {extract.KeptSheets.Count}개 유지 · {extract.RemovedSheets.Count}개 삭제");
+                if (extract.KeptRanges.Count > 0)
+                {
+                    summary.Append(CultureInfo.InvariantCulture, $" · 범위 밖 셀 {extract.RemovedCells}개 삭제");
+                }
+
+                long converted = (long)extract.FrozenFormulas + (file.Profile?.Values?.RemovedFormulaCount ?? 0);
+                summary.Append(CultureInfo.InvariantCulture, $" · 수식 {converted}개 변환");
+                if (file.Profile?.RemovedMetadata is { Count: > 0 } removed)
+                {
+                    summary.Append(CultureInfo.InvariantCulture, $" · 메타데이터 {removed.Count}종 삭제");
+                }
+            }
+
+            if ((file.Changes ?? file.Profile?.Styles) is { } changes)
             {
                 summary.Append('\n');
                 summary.Append("  ");
@@ -141,7 +164,7 @@ internal static partial class BatchSummaryFormatter
             summary.Append("• ");
             summary.Append(FormatOptionalPath(file.InputPath));
             summary.Append(" — ");
-            summary.Append(GetRecoveryGuidance(file.FailureKind));
+            summary.Append(GetRecoveryGuidance(file.FailureKind, result.Operation));
 
             string detail = FormatMessage(file.ErrorMessage);
             if (detail.Length > 0)
@@ -219,9 +242,13 @@ internal static partial class BatchSummaryFormatter
         summary.Append('개');
     }
 
-    private static string GetRecoveryGuidance(WorkbookFailureKind failureKind) =>
+    private static string GetRecoveryGuidance(WorkbookFailureKind failureKind, DesktopOperation operation) =>
         failureKind switch
         {
+            WorkbookFailureKind.InvalidInput when operation == DesktopOperation.Extract =>
+                "원본 파일에 지정한 시트가 모두 있는지, 시트 이름이 정확한지 확인하세요.",
+            WorkbookFailureKind.InvalidInput when operation == DesktopOperation.Profile =>
+                "원본 파일의 _xlclean 시트에서 프로필 이름과 규칙을 확인하세요.",
             WorkbookFailureKind.InvalidInput =>
                 "파일 경로와 .xlsx/.xlsm/.xlsb 확장자를 확인한 뒤 다시 추가하세요.",
             WorkbookFailureKind.MissingCachedValue =>
@@ -250,7 +277,7 @@ internal static partial class BatchSummaryFormatter
     }
 
     // The engines word warnings in English for the CLI. The app explains in Korean the ones it
-    // recognizes by the phrases StyleCleanupEngine and RuleSheet publish (and the formula engine's
+    // recognizes by the phrases the engines and RuleSheet publish (and the formula engine's
     // manual calculation wording), keeping the count the warning carries, and shows any other
     // warning as is. Matching uses the raw text because FormatMessage truncates.
     private static string FormatWarning(string? warning)
@@ -279,9 +306,43 @@ internal static partial class BatchSummaryFormatter
             return $"출력 파일에 정리 규칙을 적은 {RuleSheet.Name} 시트가 남아 있습니다. 다른 사람에게 보내기 전에 지우세요.";
         }
 
+        if (raw.Contains(SheetExtractionEngine.VbaProjectRemovedWarningPhrase, StringComparison.Ordinal))
+        {
+            return "출력 파일에서 VBA 프로젝트를 삭제했습니다.";
+        }
+
+        if (raw.Contains(SheetExtractionEngine.VbaProjectKeptWarningPhrase, StringComparison.Ordinal))
+        {
+            return "VBA 프로젝트를 그대로 유지했습니다. 코드를 검사하지 않았으므로 삭제된 시트를 참조하는 매크로를 확인하세요.";
+        }
+
+        if (raw.Contains(SheetExtractionEngine.CustomUiWarningPhrase, StringComparison.Ordinal))
+        {
+            return "사용자 지정 리본은 남아 있지만 삭제된 VBA 매크로를 호출하는 단추는 작동하지 않습니다.";
+        }
+
+        foreach ((string phrase, string message) in CountedExtractionWarnings)
+        {
+            if (raw.Contains(phrase, StringComparison.Ordinal) && FirstNumber().Match(raw) is { Success: true } number)
+            {
+                return string.Format(CultureInfo.InvariantCulture, message, number.Value);
+            }
+        }
+
         string formatted = FormatMessage(raw);
         return formatted.Length == 0 ? "추가 확인이 필요합니다." : formatted;
     }
+
+    private static readonly (string Phrase, string Message)[] CountedExtractionWarnings =
+    [
+        (SheetExtractionEngine.IndirectWarningPhrase, "INDIRECT의 참조 대상을 확인할 수 없어 수식 {0}개를 저장된 값으로 바꿨습니다."),
+        (SheetExtractionEngine.IndirectLocationWarningPhrase, "INDIRECT 등 시트 구성에 의존하는 셀 외부 수식 {0}개를 유지했습니다. 참조 대상을 확인하세요."),
+        (SheetExtractionEngine.UserFunctionWarningPhrase, "삭제된 VBA 함수를 호출하는 수식 {0}개를 저장된 값으로 바꿨습니다."),
+        (SheetExtractionEngine.UserFunctionLocationWarningPhrase, "삭제된 VBA 함수를 호출하는 셀 외부 수식 {0}개가 남아 있어 다시 계산하면 오류가 발생합니다."),
+        (SheetExtractionEngine.HyperlinkWarningPhrase, "하이퍼링크 {0}개가 삭제된 시트를 가리켜 작동하지 않습니다."),
+        (SheetExtractionEngine.HyperlinkOutsideRangeWarningPhrase, "하이퍼링크 {0}개가 남긴 범위 밖의 빈 셀을 가리킵니다."),
+        (SheetExtractionEngine.MacroCallerWarningPhrase, "도형이나 컨트롤 {0}개가 삭제된 매크로를 실행할 수 없습니다."),
+    ];
 
     // " 2000개를" from the warning's first number, or the noun's own particle ("을") without one.
     private static string CountSuffix(string warning, string afterCount, string afterNoun)

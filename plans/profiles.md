@@ -1,7 +1,8 @@
 # xlclean profiles: cleaning rules kept inside the workbook
 
 Status: designed and built 2026-12-14 for `.xlsx`, `.xlsm`, `.xlsb`, and the
-CLI; released in 4.5.0, and not in the GUI. [PLAN.md](../PLAN.md) owns current
+CLI, released in 4.5.0. The GUI is built but unreleased.
+[PLAN.md](../PLAN.md) owns current
 state; this document owns the design. [As built](#as-built) records what the
 design left open and where the implementation differs from it.
 
@@ -146,15 +147,15 @@ xlclean profiles <workbook>...
 
 ## Order
 
-Steps 1 to 4 are built; the GUI picker is not.
+All five steps are implemented.
 
 1. Sheet reader and validator for `.xlsx`/`.xlsm` and `.xlsb`, and
    `xlclean profiles`.
 2. Chain the engines on one temporary copy with a single publish.
 3. `xlclean run`, with the `_xlclean` removal for profiles without `extract`.
 4. README, the skill, and its eval cases.
-5. A profile picker in the GUI. It also gives the GUI `extract` without a
-   sheet and range picker.
+5. A GUI picker lists profiles and previews rules per workbook. The GUI also
+   supports direct sheet and range extraction.
 
 ## As built
 

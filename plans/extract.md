@@ -1,7 +1,8 @@
 # xlclean extract: keep some sheets, freeze what they read from the rest
 
 Status: built for `.xlsx`, `.xlsm`, and `.xlsb` in Core and CLI and checked
-by Excel round trips; released in 4.3.0 (2026-12-14). The GUI follows later.
+by Excel round trips; released in 4.3.0 (2026-12-14). The GUI is implemented
+but unreleased.
 [PLAN.md](../PLAN.md) owns current state; this document owns the design.
 
 ## Goal
@@ -33,7 +34,7 @@ Made by the owner on 2026-12-14.
 | Non-cell references to removed sheets | Conditional formats, data validation, charts, pivot tables, and sparklines on a kept sheet that read a removed sheet fail the file with `unsupported-workbook-content`. |
 | External links | Broken as well: formulas that read another workbook are frozen and the link parts removed. |
 | Formats | `.xlsx`, `.xlsm`, and `.xlsb` in the same release. |
-| Scope | Core and CLI. The GUI follows later. Output suffix `_시트추출`. |
+| Scope | Core and CLI. The GUI is implemented but unreleased. Output suffix `_시트추출`. |
 | VBA project | Removed by default in `.xlsm` and `.xlsb`, with everything only it reaches (signatures). `--keep-vba` (extract only, no short form) keeps it byte for byte. Extension and workbook content type stay. Code names, XLM sheets, and custom UI are left alone; macro callers on kept sheets are counted in a warning, not stripped. |
 | Functions of a removed project | When the project is removed, a kept cell formula that calls a function Excel does not define (a VBA or add-in function) is frozen and counted in a warning, so no number changes when Excel recalculates. Nothing changes under `--keep-vba` or without a project. |
 

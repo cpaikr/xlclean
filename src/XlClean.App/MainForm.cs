@@ -2,6 +2,8 @@ namespace XlClean.App;
 
 using System.Security;
 using XlClean.Core;
+using XlClean.Core.Extract;
+using XlClean.Core.Profiles;
 
 internal sealed partial class MainForm : Form
 {
@@ -78,7 +80,7 @@ internal sealed partial class MainForm : Form
     {
         Text = "xlclean - Excel 정리 도구";
         AccessibleName = "xlclean Excel 정리 도구";
-        AccessibleDescription = "Excel 파일의 수식을 저장된 값으로 바꾸거나 사용하지 않는 스타일과 셀 서식을 정리합니다.";
+        AccessibleDescription = "수식 변환, 스타일 정리, 시트 추출 또는 프로필 실행으로 새 Excel 파일을 만듭니다.";
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(WindowWidth, WindowHeight);
         MinimumSize = new Size(740, 600);
@@ -93,11 +95,14 @@ internal sealed partial class MainForm : Form
     {
         SuspendLayout();
 
+        AutoScroll = true;
         TableLayoutPanel root = new()
         {
             ColumnCount = 1,
-            Dock = DockStyle.Fill,
-            Padding = new Padding(24),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+            Size = ClientSize,
+            MinimumSize = new Size(0, 690),
+            Padding = new Padding(16),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -115,7 +120,7 @@ internal sealed partial class MainForm : Form
 
         explanationLabel.AutoSize = true;
         explanationLabel.Dock = DockStyle.Fill;
-        explanationLabel.Margin = new Padding(0, 0, 0, 18);
+        explanationLabel.Margin = new Padding(0, 0, 0, 10);
         explanationLabel.MaximumSize = new Size(680, 0);
         explanationLabel.UseMnemonic = false;
 
@@ -138,8 +143,8 @@ internal sealed partial class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 14),
-            Padding = new Padding(12),
+            Margin = new Padding(0, 0, 0, 8),
+            Padding = new Padding(10),
             TabIndex = 0,
             Text = "1. 작업",
         };
@@ -165,7 +170,11 @@ internal sealed partial class MainForm : Form
             "사용하지 않는 사용자 지정 셀 스타일과 셀 서식을 제거하고 같은 셀 서식을 합칩니다.");
         stylesOperationButton.TabIndex = 1;
 
-        choices.Controls.AddRange([valuesOperationButton, stylesOperationButton]);
+        ConfigureOperationButton(extractButton, "시트 추출(&H)", "시트 전체 또는 지정한 셀 범위를 남깁니다.");
+        ConfigureOperationButton(profileButton, "프로필 실행(&P)", "파일마다 _xlclean 시트에 적힌 규칙을 적용합니다.");
+        extractButton.TabIndex = 2;
+        profileButton.TabIndex = 3;
+        choices.Controls.AddRange([valuesOperationButton, stylesOperationButton, extractButton, profileButton]);
         group.Controls.Add(choices);
         return group;
     }
@@ -186,8 +195,8 @@ internal sealed partial class MainForm : Form
         GroupBox group = new()
         {
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 14),
-            Padding = new Padding(12),
+            Margin = new Padding(0, 0, 0, 8),
+            Padding = new Padding(10),
             TabIndex = 1,
             Text = "2. 원본 파일",
         };
@@ -196,13 +205,12 @@ internal sealed partial class MainForm : Form
         {
             ColumnCount = 1,
             Dock = DockStyle.Fill,
-            RowCount = 4,
+            RowCount = 3,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         FlowLayoutPanel actions = new()
         {
@@ -256,7 +264,7 @@ internal sealed partial class MainForm : Form
         layout.Controls.Add(actions, 0, 0);
         layout.Controls.Add(hintLabel, 0, 1);
         layout.Controls.Add(fileListView, 0, 2);
-        layout.Controls.Add(fileCountLabel, 0, 3);
+        actions.Controls.Add(fileCountLabel);
         group.Controls.Add(layout);
         return group;
     }
@@ -267,7 +275,7 @@ internal sealed partial class MainForm : Form
         group.AutoSize = true;
         group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         group.Dock = DockStyle.Fill;
-        group.Margin = new Padding(0, 0, 0, 14);
+        group.Margin = new Padding(0, 0, 0, 8);
         group.Padding = new Padding(12);
         group.TabIndex = 2;
 
@@ -356,6 +364,7 @@ internal sealed partial class MainForm : Form
         layout.Controls.Add(excludedSheetsLabel, 0, 2);
         layout.Controls.Add(excludedSheetsTextBox, 1, 2);
         layout.Controls.Add(excludedSheetsHint, 1, 3);
+        AddOperationSettings(layout);
         group.Controls.Add(layout);
         return group;
     }
@@ -435,6 +444,8 @@ internal sealed partial class MainForm : Form
         cancelButton.Click += CancelButton_Click;
         valuesOperationButton.CheckedChanged += (_, _) => ApplyOperation();
         stylesOperationButton.CheckedChanged += (_, _) => ApplyOperation();
+        extractButton.CheckedChanged += (_, _) => ApplyOperation();
+        profileButton.CheckedChanged += (_, _) => ApplyOperation();
         outputDirectoryTextBox.TextChanged += (_, _) => UpdateActionState();
         fileListView.SelectedIndexChanged += (_, _) => UpdateActionState();
         fileListView.DragEnter += FileListView_DragEnter;
@@ -562,6 +573,15 @@ internal sealed partial class MainForm : Form
             return;
         }
 
+        DesktopConversionOutcome? outcome = await ProcessAsync(runner, fileCount, text);
+        if (outcome is not null)
+        {
+            ShowBatchResult(outcome.Result, outcome.WasCanceled, outputDirectory, text);
+        }
+    }
+
+    private async Task<DesktopConversionOutcome?> ProcessAsync(DesktopBatchRunner runner, int fileCount, OperationText text)
+    {
         isProcessing = true;
         progressBar.Maximum = Math.Max(1, fileCount);
         progressBar.Value = 0;
@@ -584,7 +604,7 @@ internal sealed partial class MainForm : Form
         {
             allowClose = true;
             BeginInvoke(new Action(Close));
-            return;
+            return null;
         }
 
         if (outcome.Failure is not null)
@@ -597,10 +617,10 @@ internal sealed partial class MainForm : Form
                 $"{text.Verb} 시작 실패",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
-            return;
+            return null;
         }
 
-        ShowBatchResult(outcome.Result, outcome.WasCanceled, outputDirectory, text);
+        return outcome;
     }
 
     private void CancelButton_Click(object? sender, EventArgs e)
@@ -690,7 +710,9 @@ internal sealed partial class MainForm : Form
         closeReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing;
 
     private DesktopOperation SelectedOperation =>
-        stylesOperationButton.Checked ? DesktopOperation.Styles : DesktopOperation.Values;
+        stylesOperationButton.Checked ? DesktopOperation.Styles :
+        extractButton.Checked ? DesktopOperation.Extract :
+        profileButton.Checked ? DesktopOperation.Profile : DesktopOperation.Values;
 
     private OperationText CurrentText => OperationText.For(SelectedOperation);
 
@@ -704,6 +726,22 @@ internal sealed partial class MainForm : Form
                 DesktopBatchJobs.CleanStyles(styles, StyleCleanupEngine.CleanAsync),
                 styles.OutputDirectory,
                 styles.InputPaths.Count);
+        }
+
+        if (SelectedOperation == DesktopOperation.Extract)
+        {
+            SheetExtractionRequest request = CreateExtraction(inputWorkbooks.Items, outputDirectory,
+                wholeSheets.Lines, ranges.Lines, keepVba.Checked);
+            return (DesktopBatchJobs.Extract(request), request.OutputDirectory, request.InputPaths.Count);
+        }
+
+        if (SelectedOperation == DesktopOperation.Profile)
+        {
+            ProfileRunRequest request = new(inputWorkbooks.Items, outputDirectory, profileName.Text.Trim())
+            {
+                KeepMetadata = keepMetadata.Checked,
+            };
+            return (DesktopBatchJobs.RunProfile(request), request.OutputDirectory, request.InputPaths.Count);
         }
 
         string[] patterns = excludedSheetsTextBox.Text.Split(
@@ -732,14 +770,22 @@ internal sealed partial class MainForm : Form
         convertButton.AccessibleName = text.StartButton.Replace("&", string.Empty, StringComparison.Ordinal);
         convertButton.AccessibleDescription = text.StartDescription;
         toolTip.SetToolTip(convertButton, text.StartDescription);
-        settingsGroup.Text = showScope ? "3. 저장 위치와 범위" : "3. 저장 위치";
+        settingsGroup.Text = SelectedOperation switch
+        {
+            DesktopOperation.Styles => "3. 저장 위치",
+            DesktopOperation.Profile => "3. 저장 위치와 프로필",
+            _ => "3. 저장 위치와 범위",
+        };
+        extractSettings.Visible = SelectedOperation == DesktopOperation.Extract;
+        profileSettings.Visible = SelectedOperation == DesktopOperation.Profile;
+        UpdateActionState();
         foreach (Control control in scopeControls)
         {
             control.Visible = showScope;
         }
     }
 
-    private void AddWorkbooks(IEnumerable<string> paths)
+    internal void AddWorkbooks(IEnumerable<string> paths)
     {
         InputAdditionResult addition = inputWorkbooks.Add(paths);
         if (addition.AddedCount > 0 && string.IsNullOrWhiteSpace(outputDirectoryTextBox.Text))
@@ -747,7 +793,11 @@ internal sealed partial class MainForm : Form
             outputDirectoryTextBox.Text = Path.GetDirectoryName(inputWorkbooks.Items[0]) ?? string.Empty;
         }
 
-        UpdateFileList();
+        if (addition.AddedCount > 0)
+        {
+            UpdateFileList();
+        }
+
         List<string> statusParts = [$"{addition.AddedCount:N0}개 추가"];
         if (addition.DuplicateCount > 0)
         {
@@ -764,6 +814,9 @@ internal sealed partial class MainForm : Form
 
     private void UpdateFileList()
     {
+        profileName.Items.Clear();
+        profileName.Text = string.Empty;
+        profileDetails.Clear();
         fileListView.BeginUpdate();
         try
         {
@@ -808,6 +861,9 @@ internal sealed partial class MainForm : Form
     {
         valuesOperationButton.Enabled = !processing;
         stylesOperationButton.Enabled = !processing;
+        extractButton.Enabled = !processing;
+        profileButton.Enabled = !processing;
+        settingsGroup.Enabled = !processing;
         addFilesButton.Enabled = !processing;
         fileListView.Enabled = !processing;
         outputDirectoryTextBox.Enabled = !processing;
@@ -824,8 +880,12 @@ internal sealed partial class MainForm : Form
         bool canMutateFiles = !isProcessing;
         removeFilesButton.Enabled = canMutateFiles && fileListView.SelectedItems.Count > 0;
         clearFilesButton.Enabled = canMutateFiles && inputWorkbooks.Items.Count > 0;
+        listProfiles.Enabled = canMutateFiles && inputWorkbooks.Items.Count > 0;
         convertButton.Enabled = canMutateFiles && inputWorkbooks.Items.Count > 0 &&
-            !string.IsNullOrWhiteSpace(outputDirectoryTextBox.Text);
+            !string.IsNullOrWhiteSpace(outputDirectoryTextBox.Text) &&
+            (SelectedOperation != DesktopOperation.Profile || !string.IsNullOrWhiteSpace(profileName.Text)) &&
+            (SelectedOperation != DesktopOperation.Extract ||
+                !string.IsNullOrWhiteSpace(wholeSheets.Text) || !string.IsNullOrWhiteSpace(ranges.Text));
     }
 
     private void UpdateProgress(WorkbookProgress progress, OperationText text)
@@ -903,12 +963,10 @@ internal sealed partial class MainForm : Form
 
     private void ShowRequestError(string technicalMessage)
     {
-        SetStatus(SelectedOperation == DesktopOperation.Values
-            ? "파일 목록, 출력 폴더 또는 시작 행을 확인하세요."
-            : "파일 목록과 출력 폴더를 확인하세요.");
+        SetStatus("작업 설정과 출력 폴더를 확인하세요.");
         MessageBox.Show(
             this,
-            "설정을 확인해 주세요.\n\n원본 파일을 한 개 이상 추가하고 유효한 출력 폴더를 입력하세요.\n\n" +
+            "작업 설정과 출력 폴더를 확인하세요.\n\n" +
                 LimitText(technicalMessage, 500),
             "설정 확인",
             MessageBoxButtons.OK,
@@ -995,5 +1053,16 @@ internal sealed record OperationText(
         "선택한 파일에서 사용하지 않는 스타일과 셀 서식을 정리합니다.");
 
     public static OperationText For(DesktopOperation operation) =>
-        operation == DesktopOperation.Styles ? Styles : Values;
+        operation switch
+        {
+            DesktopOperation.Values => Values,
+            DesktopOperation.Styles => Styles,
+            DesktopOperation.Extract => new("추출", "추출을", "필요한 시트와 셀 범위만 남기기",
+                "남기지 않은 셀을 참조하는 수식은 저장된 값으로 바뀝니다. 기본적으로 VBA 프로젝트를 제거합니다.",
+                "추출 시작(&C)", "선택한 시트와 범위를 새 파일에 저장합니다."),
+            DesktopOperation.Profile => new("실행", "실행을", "통합 문서의 프로필 실행",
+                "각 파일의 _xlclean 시트에서 같은 이름의 규칙을 찾아 적용합니다. 기본적으로 문서 메타데이터를 제거합니다.",
+                "프로필 실행(&C)", "각 파일에 지정한 프로필을 적용합니다."),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation)),
+        };
 }

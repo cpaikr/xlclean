@@ -3,6 +3,7 @@ namespace XlClean.App.Tests;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XlClean.App;
 using XlClean.Core;
+using XlClean.Core.Extract;
 using XlClean.Core.Profiles;
 
 [TestClass]
@@ -202,6 +203,54 @@ public sealed class BatchSummaryFormatterTests
               셀 스타일 1 → 1개 · 셀 서식 2 → 2개
             """.ReplaceLineEndings("\n"),
             summary);
+    }
+
+    [TestMethod]
+    public void ExtractionReportsRangeChangesWarningsAndMissingSheets()
+    {
+        SheetExtractionChanges changes = new(["Report"], ["Data"], 2, 0, 0, 0, true)
+        {
+            KeptRanges = [new SheetRange("Report", CellArea.Parse("A:C"))],
+            RemovedCells = 31,
+        };
+        DesktopBatchResult result = DesktopBatchJobs.From(new SheetExtractionBatchResult(
+        [
+            new("Report.xlsm", "Out.xlsm", WorkbookFailureKind.None, null, changes,
+                [SheetExtractionEngine.VbaProjectRemovedWarningPhrase, $"3 hyperlinks {SheetExtractionEngine.HyperlinkWarningPhrase}"]),
+            new("Missing.xlsx", null, WorkbookFailureKind.InvalidInput, "Missing Report", null, []),
+        ]));
+
+        string summary = BatchSummaryFormatter.Format(result, false, "output");
+
+        StringAssert.Contains(summary, "시트 1개 유지 · 1개 삭제 · 범위 밖 셀 31개 삭제 · 수식 2개 변환");
+        StringAssert.Contains(summary, "VBA 프로젝트를 삭제했습니다.");
+        StringAssert.Contains(summary, "하이퍼링크 3개가 삭제된 시트");
+        StringAssert.Contains(summary, "지정한 시트가 모두 있는지");
+    }
+
+    [TestMethod]
+    public void ProfileCombinesBothFormulaCountsAndReportsMetadataAndStyleChanges()
+    {
+        ProfileRunChanges report = new(
+            "client",
+            new SheetExtractionChanges(["Report"], ["_xlclean"], 2, 0, 0, 0, false),
+            new ProfileValuesChanges(4, 0, 1, 0),
+            new StyleCleanupChanges(10, 1, 12, 2, 0))
+        {
+            RemovedMetadata = ["absPath", "wrn.*"],
+        };
+        DesktopBatchResult result = DesktopBatchJobs.From(
+        [
+            new ProfileFileResult<ProfileRunChanges>("Report.xlsx", "Out.xlsx", WorkbookFailureKind.None, null, report, []),
+            new ProfileFileResult<ProfileRunChanges>("Missing.xlsx", null, WorkbookFailureKind.InvalidInput, "Missing client", null, []),
+        ]);
+
+        string summary = BatchSummaryFormatter.Format(result, false, "output");
+
+        StringAssert.Contains(summary, "프로필 client");
+        StringAssert.Contains(summary, "수식 6개 변환 · 메타데이터 2종 삭제");
+        StringAssert.Contains(summary, "셀 스타일 10 → 1개");
+        StringAssert.Contains(summary, "_xlclean 시트에서 프로필 이름");
     }
 
     [TestMethod]
