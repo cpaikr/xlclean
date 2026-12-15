@@ -246,9 +246,9 @@ internal static partial class BatchSummaryFormatter
         failureKind switch
         {
             WorkbookFailureKind.InvalidInput when operation == DesktopOperation.Extract =>
-                "원본 파일에 지정한 시트가 모두 있는지, 시트 이름이 정확한지 확인하세요.",
+                "파일 경로와 .xlsx/.xlsm/.xlsb 확장자를 확인하고 원본 파일에 지정한 시트가 모두 있는지 확인하세요.",
             WorkbookFailureKind.InvalidInput when operation == DesktopOperation.Profile =>
-                "원본 파일의 _xlclean 시트에서 프로필 이름과 규칙을 확인하세요.",
+                "파일 경로와 .xlsx/.xlsm/.xlsb 확장자를 확인하고 _xlclean 시트에서 프로필 이름과 규칙을 확인하세요.",
             WorkbookFailureKind.InvalidInput =>
                 "파일 경로와 .xlsx/.xlsm/.xlsb 확장자를 확인한 뒤 다시 추가하세요.",
             WorkbookFailureKind.MissingCachedValue =>

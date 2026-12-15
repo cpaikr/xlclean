@@ -96,12 +96,11 @@ internal sealed partial class MainForm : Form
         SuspendLayout();
 
         AutoScroll = true;
+        AutoScrollMinSize = new Size(0, 690);
         TableLayoutPanel root = new()
         {
             ColumnCount = 1,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
-            Size = ClientSize,
-            MinimumSize = new Size(0, 690),
+            Dock = DockStyle.Fill,
             Padding = new Padding(16),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));

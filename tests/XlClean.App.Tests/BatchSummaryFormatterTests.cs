@@ -226,6 +226,7 @@ public sealed class BatchSummaryFormatterTests
         StringAssert.Contains(summary, "VBA 프로젝트를 삭제했습니다.");
         StringAssert.Contains(summary, "하이퍼링크 3개가 삭제된 시트");
         StringAssert.Contains(summary, "지정한 시트가 모두 있는지");
+        StringAssert.Contains(summary, "파일 경로와 .xlsx/.xlsm/.xlsb 확장자");
     }
 
     [TestMethod]
@@ -251,6 +252,7 @@ public sealed class BatchSummaryFormatterTests
         StringAssert.Contains(summary, "수식 6개 변환 · 메타데이터 2종 삭제");
         StringAssert.Contains(summary, "셀 스타일 10 → 1개");
         StringAssert.Contains(summary, "_xlclean 시트에서 프로필 이름");
+        StringAssert.Contains(summary, "파일 경로와 .xlsx/.xlsm/.xlsb 확장자");
     }
 
     [TestMethod]
