@@ -96,7 +96,7 @@ files, without modifying source workbooks or overwriting earlier outputs.
   project.
 - [x] Release 4.3.0 with `extract` in Core and the CLI (2026-12-14).
 - [x] Add whole-sheet and range extraction with optional VBA retention
-  to the GUI (unreleased).
+  to the GUI.
 - [x] Design `extract --range`: keep one rectangle of a kept sheet and freeze
   what reads the rest ([plans/extract-range.md](plans/extract-range.md),
   2026-12-14).
@@ -115,7 +115,9 @@ files, without modifying source workbooks or overwriting earlier outputs.
   `styles`, or `extract` still holds the `_xlclean` sheet.
 - [x] Release 4.5.0 with `run` and `profiles` (2026-12-14).
 - [x] Preview workbook rules and run a selected profile in the GUI
-  with optional metadata retention (unreleased).
+  with optional metadata retention.
+- [x] Release 4.6.0 with GUI extraction, profiles and default metadata cleanup
+  for profile outputs (2026-12-15).
 
 ## Product constraints
 
@@ -441,6 +443,14 @@ files, without modifying source workbooks or overwriting earlier outputs.
   archive outside CI, and the released outputs in Excel (the same code was
   opened in Excel before the release, apart from the last reader fix, which
   only tests cover).
+- [4.6.0](https://github.com/cpaikr/xlclean/releases/tag/v4.6.0) shipped
+  from `468030c` after Windows and Linux certification. All three archives
+  matched the checksums and manifest. Each executable matched the manifest,
+  and both Windows executables reported 4.6.0. A scratch CLI upgrade from
+  4.5.0 succeeded on retry after the first download failed to save. The
+  upgraded CLI ran the Client profile on both Profiles fixtures and accepted
+  `--keep-metadata` on the XLSX fixture. Local verification files are in
+  `artifacts/verify-v4.6.0/`. GUI self-upgrade remains unverified.
 - Not covered by a test: the notices content. The installers check only the
   CLI archive entry names.
 - Not covered by a test: SIGTERM cancellation.

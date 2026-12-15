@@ -1,9 +1,9 @@
 # xlclean profiles: cleaning rules kept inside the workbook
 
 Status: designed and built 2026-12-14 for `.xlsx`, `.xlsm`, `.xlsb`, and the
-CLI, released in 4.5.0. The GUI is built but unreleased.
-[PLAN.md](../PLAN.md) owns current
-state; this document owns the design. [As built](#as-built) records what the
+CLI, released in 4.5.0. The GUI and metadata cleanup shipped in 4.6.0.
+[PLAN.md](../PLAN.md) owns current state. This document owns the design.
+[As built](#as-built) records what the
 design left open and where the implementation differs from it.
 
 ## Goal
