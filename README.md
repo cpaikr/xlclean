@@ -299,10 +299,11 @@ PowerShell은 `*.xlsx`를 풀어서 넘기지 않으므로 폴더 전체는 다�
 xlclean run --profile client --output .\out (Get-ChildItem *.xlsx)
 ```
 
-- `run`은 기본적으로 작성자, 마지막 편집자, 회사, 관리자, 사용자 지정 문서 속성,
-  통합 문서의 로컬 저장 경로(`absPath`), Office 추가 기능 작업창과 웹 확장,
-  `wrn.*` 이름, 빈 Power Query 컨테이너를 지웁니다. 이 단계를 건너뛰려면
-  `--keep-metadata`를 붙이세요. 남길 수식에서 `wrn.*` 이름을 참조하면
+- 4.6.0부터 `run`은 기본적으로 작성자, 마지막 편집자, 회사, 관리자,
+  사용자 지정 문서 속성, 통합 문서의 로컬 저장 경로(`absPath`), Office 추가 기능
+  작업창과 웹 확장, `wrn.*` 이름, 빈 Power Query 컨테이너를 지웁니다.
+  이 단계를 건너뛰려면 `--keep-metadata`를 붙이세요.
+  남길 수식에서 `wrn.*` 이름을 참조하면
   해당 파일의 출력을 중단합니다. 셀이나 메모 등에 개인정보가 남을 수 있으니
   공유 전에 사본을 확인하세요.
 - `run`은 통합 문서마다 그 파일의 `_xlclean` 시트에서 같은 이름의 프로필을
@@ -328,7 +329,7 @@ xlclean run --profile client --output .\out (Get-ChildItem *.xlsx)
 
 릴리스의 `xlclean-gui-<version>-win-x64.zip`을 풀고 `XlClean.exe`를 실행합니다.
 GUI 릴리스에는 .NET 런타임이 포함되어 있습니다. 시트 추출과 프로필 실행은
-4.5.0 이후 개발 빌드에서 사용할 수 있습니다.
+4.6.0부터 사용할 수 있습니다.
 
 **작업**을 고르고 **파일 추가**를 누르거나 파일을 목록에 끌어 놓습니다.
 출력 폴더와 아래 설정을 확인한 뒤 오른쪽 아래 실행 버튼을 누르세요.
