@@ -31,6 +31,11 @@ coverage*.info
 *.DotSettings.user
 *.code-workspace
 
+# Local installations and state for sjskills.toml
+/.agents/skills/
+/.claude/skills/
+/.sjskills/
+
 # Local publish and signing material
 *.pfx
 *.snk
