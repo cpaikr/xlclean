@@ -45,8 +45,23 @@ jobs:
           cache: true
           cache-dependency-path: '**/packages.lock.json'
 
+      # The upstream build: compiling the linter took about four minutes a run.
+      # A new version needs the checksum of its archive here.
       - name: Install Markdown linter
-        run: cargo install rumdl --version 0.0.218 --locked
+        shell: pwsh
+        env:
+          RUMDL_VERSION: 0.0.218
+          RUMDL_SHA256: 50791699bf6e5836da391324f6d67bda8da5839f82ba9b61bcd6cade7b24c6ad
+        run: |
+          $archive = "$env:RUNNER_TEMP/rumdl.zip"
+          $url = "https://github.com/rvben/rumdl/releases/download/v$env:RUMDL_VERSION/rumdl-v$env:RUMDL_VERSION-x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest $url -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($actual -ne $env:RUMDL_SHA256) {
+            throw "The rumdl archive has SHA-256 $actual instead of $env:RUMDL_SHA256."
+          }
+          Expand-Archive $archive "$env:RUNNER_TEMP/rumdl"
+          "$env:RUNNER_TEMP/rumdl" >> $env:GITHUB_PATH
 
       - name: Run repository checks
         shell: pwsh
