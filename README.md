@@ -658,6 +658,10 @@ Copy-Item -Recurse .\skills\xlclean "$HOME\.agents\skills\"
 
 ## 개발과 검증
 
+`main`에 푸시하거나 풀 리퀘스트를 열고 갱신하면 CI가 실행됩니다.
+풀 리퀘스트가 없는 브랜치는 GitHub Actions에서 직접 검증할 수 있습니다.
+릴리스 태그는 릴리스 워크플로에서 같은 검증을 거칩니다.
+
 필수 도구는 `global.json`에 지정된 .NET SDK `10.0.110`, PowerShell 7, 그리고
 PATH에서 실행 가능한 `rumdl`입니다. 새 클론에서 전체 검증은 다음 한 명령으로
 실행합니다.

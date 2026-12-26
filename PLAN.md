@@ -17,6 +17,12 @@ files, without modifying source workbooks or overwriting earlier outputs.
 
 ## Milestones
 
+CI runs on pushes to `main` and on pull requests. To check another
+branch before opening a pull request, use
+`gh workflow run ci.yml --ref <branch>`. The release workflow calls
+the same checks for version tags. Windows verification and publishing
+stay together to avoid paying for a second build.
+
 - [x] Preserve the former implementation as tag
   `before-rewrite-2026-07-28`.
 - [x] Audit correctness, architecture, dependencies, automation, and UX.
