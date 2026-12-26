@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en" data-snapshot="9973cde6197f63b2037197483d6e24083afe4db1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Trace an order sheet through xlclean’s extraction, cached values, style remapping and file checks.">
+<title>Can I drop a column and keep my total live? · xlclean architecture</title>
+<style>
+:root{
+  color-scheme: light;
+  --paper:#fbfaf7; --surface:#fff; --ink:#1c2d37; --muted:#4c5f6c; --line:#cddadd;
+  --leaf:#005a73; --dark:#0a4860; --wash:#e1f2f8; --blue:#306043; --water:#e7f3e5;
+  --amber:#88440e; --grain:#fbedd8; --radius:12px;
+  font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:100%; font-variant-numeric:tabular-nums; color:var(--ink);
+  background:var(--paper); scroll-padding-top:2rem;
+}
+*{box-sizing:border-box}
+body,figure,h1,h2,h3,p,dl,dd,ol,ul{margin:0}
+html,body{min-width:0}
+body{line-height:1.64;font-size:1.095rem;overflow-wrap:anywhere}
+a{color:var(--leaf);text-underline-offset:.18em;text-decoration-thickness:1px}
+a:hover{color:var(--ink);text-decoration-thickness:2px}
+strong,b{font-weight:680}
+input,button,code,kbd,samp,pre,output,summary,th,td,svg,text{font:inherit;color:inherit}
+code,kbd,samp{font-weight:580;font-size:.94em}
+code{color:#124c60}
+button,summary,input[type=range]{cursor:pointer}
+:focus-visible{outline:3px solid #135497;outline-offset:4px}
+[hidden]{display:none!important}
+.skip{position:absolute;top:-10rem;left:1rem;background:white;padding:1rem;z-index:10}
+.skip:focus{top:1rem}
+.frame{width:min(calc(100% - 5rem),67rem);margin-inline:auto}
+.mast{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding-block:1.34rem;border-bottom:1px solid var(--line);font-size:.9rem;color:var(--muted)}
+.brand{display:flex;align-items:center;gap:.65rem;font-size:1.1rem;letter-spacing:-.02em;color:var(--ink);text-decoration:none;font-weight:730}
+.brand svg{flex-shrink:0}
+.mast time{font-weight:560;white-space:nowrap}
+.layout{display:grid;grid-template-columns:13rem minmax(0,47.5rem);gap:clamp(2.1rem,5vw,5rem);justify-content:space-between;align-items:start}
+.rail{position:sticky;top:2rem;padding-top:3.35rem;font-size:.89rem;line-height:1.38}
+.overline,.index,.tag,.eyebrow{font-size:.74rem;letter-spacing:.105em;text-transform:uppercase;font-weight:710;line-height:1.35}
+.overline,.eyebrow{color:var(--leaf)}
+.rail ol{list-style:none;padding:0;margin:1rem 0 1.4rem}
+.rail a{display:grid;grid-template-columns:1.55rem 1fr;gap:.18rem;text-decoration:none;align-items:baseline;color:var(--muted);padding:.58rem .3rem .58rem .72rem;border-left:2px solid var(--line)}
+.rail .num{font-size:.77rem;font-weight:600}
+.rail a:hover,.rail a[aria-current]{background:var(--wash);border-color:var(--leaf);color:var(--dark);font-weight:650}
+.rail p{font-size:.8rem;line-height:1.55;color:var(--muted);max-width:21ch}
+main{min-width:0}
+.opening{padding-top:3.25rem}
+h1,h2,h3{line-height:1.12;letter-spacing:-.034em;text-wrap:balance}
+h1{font-size:clamp(2.4rem,4.7vw,3.8rem);font-weight:735;line-height:1.065;margin:.78rem 0 1.2rem}
+h2{font-size:clamp(1.85rem,3.1vw,2.45rem);font-weight:710;margin:.66rem 0 1.12rem}
+h3{font-size:1.34rem;font-weight:680;letter-spacing:-.018em;line-height:1.3;margin:1.9rem 0 .65rem}
+.lead{font-size:clamp(1.14rem,1.65vw,1.31rem);line-height:1.56;letter-spacing:-.012em}
+main p,main li{max-width:68ch;text-wrap:pretty}
+main p+p{margin-top:1rem}
+.meta{margin:1.2rem 0 1.85rem;font-size:.82rem;line-height:1.6;color:var(--muted)}
+.meta span{display:block}
+.meta a{font-weight:550}
+section{padding-block:3.4rem .1rem;margin-top:3.4rem;border-top:1px solid var(--line);scroll-margin-top:.5rem}
+figure{margin:1.7rem 0}
+.figbody{border:1px solid #bfced4;border-radius:var(--radius);background:var(--surface);overflow:clip;font-size:.965rem;line-height:1.48}
+figcaption{margin-top:.78rem;font-size:.89rem;color:var(--muted);line-height:1.55}
+figcaption b{color:var(--ink);margin-right:.42rem}
+.bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.7rem;padding:.93rem 1.16rem;border-bottom:1px solid var(--line);background:#f3f6f8}
+.actions{display:flex;flex-wrap:wrap;gap:.36rem}
+.actions button{border:1px solid #9fb3bf;background:white;border-radius:6px;padding:.52rem .73rem;min-height:2.5rem;color:var(--muted);font-size:.86rem;line-height:1.2;font-weight:620}
+.actions button[aria-pressed=true]{background:var(--dark);border-color:var(--dark);color:white;text-decoration:underline;text-underline-offset:.23em}
+.actions button:hover{box-shadow:0 0 0 1px var(--leaf)}
+.example .bar{background:var(--dark);color:white;border:none}
+.example .bar .actions button{background:transparent;border-color:#97cddd;color:white}
+.example .bar .actions button[aria-pressed=true]{background:var(--surface);color:var(--dark);border-color:var(--surface)}
+.example .bar .actions button:hover{box-shadow:0 0 0 1px white}
+.example button:focus-visible{outline-color:#f8c06d}
+.example .bar strong{display:block;font-size:.98rem}
+.example .bar small{color:#c3ecf9;font-size:.78rem}
+table{border-spacing:0;width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:.94rem}
+th{font-weight:650}
+td,th{vertical-align:top;padding:.68rem .7rem;border-bottom:1px solid var(--line)}
+thead th{font-size:.81rem;color:var(--muted);font-weight:610}
+tbody tr:last-child>*{border-bottom:0}
+.labnote{padding:1rem 1.3rem;color:var(--muted);font-size:.93rem}
+.labnote b{color:var(--ink)}
+details{margin:1.25rem 0;border-radius:8px;background:#edf2f4;font-size:.93rem;line-height:1.55}
+summary{padding:.85rem 1rem;color:var(--dark);font-weight:640}
+summary::marker{color:var(--leaf)}
+details>ul{padding:0 1.25rem 1rem 2.12rem}
+details li+li{margin-top:.55rem}
+details a{font-weight:640}
+details p{padding:0 1.05rem 1rem}
+details p+p{margin-top:0}
+details.challenge{font-size:1.02rem;background:#faf1df;border-left:3px solid #a96119}
+.challenge summary{color:#713d10}
+.flow{padding:1.05rem 1.4rem}
+.flow .node,.flow .edge{display:grid;grid-template-columns:minmax(10rem,37%) 1fr;gap:1.15rem;align-items:center}
+.flow .node>div{border:1px solid #a8c9d6;border-radius:8px;padding:.75rem .86rem;background:var(--wash)}
+.flow .node strong{display:block;font-size:1.02rem;color:var(--dark)}
+.flow .node small{display:block;font-size:.8rem;color:var(--muted)}
+.flow .node p{font-size:.93rem;line-height:1.5}
+.flow .node.term>div{background:var(--surface);border-style:dashed}
+.flow .node.owner>div{background:var(--water);border-color:#92bd95}
+.flow .node.owner strong{color:var(--blue)}
+.flow .edge{min-height:2.56rem;color:var(--muted);font-size:.82rem;font-weight:560}
+.flow .edge::before{content:"";justify-self:center;height:100%;width:12px;background:var(--leaf);clip-path:polygon(44% 0,56% 0,56% 74%,100% 74%,50% 100%,0 74%,44% 74%)}
+.ending{padding:2.5rem 0 2.8rem;margin-top:3rem;border-top:1px solid var(--line)}
+.ending p{font-size:.95rem;color:var(--muted);margin-bottom:1rem}
+.ending a{font-size:.94rem}
+@media(max-width:63rem){
+ .frame{width:min(100% - 3rem,47.5rem)}
+ .layout{display:flex;flex-direction:column;gap:0}
+ .rail{padding-top:1.45rem;position:static;width:100%}
+ .rail ol{display:flex;gap:.28rem 1.1rem;flex-wrap:wrap;margin:.55rem 0 0}
+ .rail li{margin:0}
+ .rail a{border:0;display:flex;gap:.4rem;padding:.26rem 0;align-items:baseline;text-decoration:underline;text-underline-offset:.23em}
+ .rail a[aria-current]{background:transparent;font-weight:inherit}
+ .rail p{display:none}
+ main{width:100%}
+ .opening{padding-top:2.05rem}
+ h1{font-size:clamp(2.25rem,6.5vw,3.6rem)}
+}
+@media(max-width:39rem){
+ .frame{width:calc(100% - 2rem)}
+ .mast{font-size:.76rem;padding-block:.95rem}
+ .brand{font-size:1rem;gap:.42rem}
+ .rail{padding-top:1.15rem;font-size:.8rem}
+ .rail .overline,.rail .num{display:none}
+ .rail ol{gap:.16rem .87rem;margin:0}
+ .rail a{padding:.23rem 0}
+ .opening{padding-top:1.6rem}
+ body{font-size:1.035rem}
+ .lead{font-size:1.12rem}
+ section{margin-top:2.25rem;padding-top:2.3rem}
+ h1{font-size:clamp(2.15rem,8vw,2.75rem)}
+ h2{font-size:1.74rem}
+ .bar{padding:.85rem .95rem}
+ .actions{gap:.38rem}
+ .actions button{padding:.58rem .55rem;min-height:2.65rem;font-size:.84rem}
+ .example .bar strong,.example .bar small{display:block}
+ .labnote,.result{padding:.86rem .95rem;font-size:.9rem}
+ .flow{padding:.9rem}
+ .flow .node{display:block;background:#f7faf6;padding:.81rem;border:1px solid #d0ded4;border-radius:7px}
+ .flow .node>div{background:none!important;border:none!important;padding:0;margin-bottom:.26rem}
+ .flow .node p{font-size:.89rem}
+ .flow .edge{grid-template-columns:1.2rem 1fr;margin-left:.7rem;gap:.4rem;font-size:.8rem}
+}
+.command{display:block;background:var(--wash);padding:.8rem 1.05rem;border-left:3px solid var(--leaf);font-size:.94rem;margin:1.2rem 0;line-height:1.55}
+.labnote{background:#f3f6f8;border-top:1px solid var(--line)}
+.grid{padding:.82rem 1.15rem 1.08rem}
+.grid th,.grid td{text-align:center;vertical-align:middle;font-weight:540;padding:.52rem .2rem;border-right:1px solid var(--line)}
+.grid th{font-size:.8rem;background:#f1f5f7;color:var(--muted);font-weight:620}
+.grid thead th{border-top:1px solid var(--line)}
+.grid th:first-child{width:8%;border-left:1px solid var(--line)}
+.grid .qty{width:16%}
+.grid .price{width:28%}
+.grid .total{width:30%}
+.grid tbody tr:last-child>*{border-bottom:1px solid var(--line)}
+.grid [data-cut]{border-left:2px dashed var(--amber);background:repeating-linear-gradient(-45deg,#fff6e9 0 6px,#faedde 6px 8px);color:var(--amber)}
+.grid .price,.state{background:var(--wash);color:var(--dark)}
+.grid strong,.grid small{display:block}
+.grid small{color:var(--muted);font-size:.82rem}
+.grid [data-cut] small{color:var(--amber)}
+.grid .total{color:var(--blue);background:var(--water)}
+.interactive{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.45rem;padding:0 1.15rem 1rem;font-size:.87rem}
+.interactive button:focus-visible{outline-color:#135497}
+.result{border-top:1px solid var(--line);padding:.95rem 1.2rem;background:#f3f6f8}
+.result strong{display:block;color:var(--dark);margin-bottom:.25rem}
+.result .blocked{color:var(--amber)}
+.ref{display:grid;grid-template-columns:minmax(0,1fr) 1.8rem minmax(0,1fr) 1.8rem minmax(0,1fr);align-items:stretch;padding:.95rem 1rem}
+.ref>div{padding:.8rem .86rem;background:var(--wash);border-radius:7px;color:var(--dark)}
+.ref .safe{background:var(--water);color:var(--blue)}
+.ref .removed{background:var(--grain);color:var(--amber);border:1px dashed}
+.ref b,.ref span{display:block}
+.ref span{margin-top:.53rem;font-size:1rem;font-weight:570}
+.ref .link{align-self:center;text-align:center;margin:0;font-size:1.22rem}
+.ref small{display:block;font-size:.85rem}
+.rules table{font-size:.9rem}
+.rules tr>*:first-child{width:23%}
+.rules tr>*:nth-child(2){width:20%}
+.rules tr>*:nth-child(3){width:21%}
+.rules tr:nth-child(2){background:#eff4f6}
+.rules tr:nth-child(4){color:var(--dark);background:var(--wash)}
+.steps{padding:.9rem 1.15rem}
+.steps>div{display:grid;grid-template-columns:3rem 9rem 1fr;align-items:baseline;padding:.8rem 0}
+.steps>div+div{border-top:1px solid var(--line)}
+.steps span{color:var(--muted);font-size:.82rem}
+.steps b{color:var(--dark)}
+.formats thead th{font-size:.86rem}
+.formats tr>*{padding:.64rem .96rem}
+.formats tr>*:first-child{width:24%}
+.formats tr>*:last-child{width:24%}
+.formats tbody tr:nth-child(3)>*{background:var(--wash)}
+.formats tr:last-child td:last-child{color:var(--amber);font-weight:620}
+.files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem;padding:1rem}
+.files>div{padding:.85rem 1rem;border-radius:7px;background:var(--water);color:var(--blue)}
+.files>div:first-child{background:var(--grain);color:var(--amber)}
+.files strong,.files span{display:block}
+.files strong{font-size:1.06rem}
+.files span{margin-top:.48rem;font-size:.93rem}
+.files b{font-size:.86rem}
+@media(max-width:39rem){
+ .grid{padding:.75rem .56rem}
+ .grid th,.grid td{font-size:.83rem}
+ .grid small{font-size:.74rem}
+ .grid th:first-child{width:7%}
+ .grid .price{width:28%}
+ .grid .qty{width:15%}
+ .grid .total{width:30%}
+ .interactive{padding:0 .76rem .8rem}
+ .ref,.files{grid-template-columns:1fr;padding:.8rem}
+ .ref .link{transform:rotate(90deg);line-height:1.15;justify-self:center}
+ .ref span{margin-top:.25rem}
+ .rules th,.rules td,.formats th,.formats td{padding:.57rem .33rem;font-size:.81rem}
+ .rules tr>*:nth-child(3){width:23%}
+ .rules tr>*:first-child{width:24%}
+ .steps{padding:.45rem .9rem}
+ .steps>div{grid-template-columns:2.2rem 1fr}
+ .steps p{grid-column:2;margin-top:.25rem}
+ .command{font-size:.9rem;padding:.79rem .85rem}
+}
+@media print{
+ :root{background:white;color:black}
+ .rail,.actions,.skip,.ending>a,.hint,.interactive{display:none!important}
+ .layout,.frame{display:block;width:100%}
+ body{font-size:11pt}
+ h1{font-size:26pt}
+ h2{font-size:19pt}
+ section{margin-top:1.25rem;padding-top:1rem}
+ .opening{padding-top:1rem}
+ h1,h2,h3,summary{break-after:avoid}
+ figure,details{break-inside:avoid}
+ .figbody{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+</style>
+</head>
+<body id="top">
+<a class="skip" href="#read">Skip to the lesson</a>
+<header class="mast frame">
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 32 32" width="29" height="29" fill="none" aria-hidden="true">
+      <rect width="32" height="32" rx="6" fill="#0a4860"/>
+      <path d="M6 7H25V15M6 7V25H14M7 13H24M13 7V25M7 19H13" stroke="#ecf5fa" stroke-width="1.7"/>
+      <path d="M17 22L20.5 25.5 27 18" stroke="#aceabb" stroke-width="2.3"/>
+    </svg>
+    xlclean
+  </a>
+  <span>Architecture &nbsp; / &nbsp; <time datetime="2026-12-25">25 Dec 2026</time></span>
+</header>
+<div class="layout frame">
+  <nav class="rail" aria-label="Chapters">
+    <div class="overline">In this lesson</div>
+    <ol>
+      <li><a href="#read"><span class="num">00</span>One order</a></li>
+      <li><a href="#system"><span class="num">01</span>The working copy</a></li>
+      <li><a href="#range"><span class="num">02</span>Which formulas stay?</a></li>
+      <li><a href="#profile"><span class="num">03</span>Rules and styles</a></li>
+      <li><a href="#publish"><span class="num">04</span>What gets saved?</a></li>
+    </ol>
+    <p>Read offline. The source notes link to the pinned code and tests on GitHub.</p>
+  </nav>
+  <main id="read">
+    <header class="opening">
+      <div class="eyebrow">Inside the Excel cleanup tool</div>
+      <h1>Can I drop a column and keep my total live?</h1>
+      <p class="lead">Four units at 7 each come to 28. The price depends on a base rate you want to leave out. Can a recipient still change the quantity and get a new total?</p>
+      <div class="meta">
+        <span>This snapshot covers extraction, saved values, style cleanup and profile runs. Later changes are outside the lesson.</span>
+        <a href="https://github.com/cpaikr/xlclean/commit/9973cde6197f63b2037197483d6e24083afe4db1">9973cde6197f63b2037197483d6e24083afe4db1</a>
+      </div>
+    </header>
+    <figure class="example">
+      <div class="figbody">
+        <div class="bar">
+          <div><strong>Order.xlsx</strong><small>Source sheet · Order</small></div>
+          <div class="actions" role="group" aria-label="Range to keep" hidden>
+            <button type="button" aria-pressed="true" data-range="C">Keep A1:C2</button>
+            <button type="button" aria-pressed="false" data-range="D">Keep A1:D2</button>
+          </div>
+        </div>
+        <div class="grid">
+          <table aria-label="Source formulas and saved results">
+            <thead><tr><th></th><th class="qty" scope="col">A</th><th scope="col" class="price">B</th><th scope="col" class="total">C</th><th scope="col" data-base data-cut>D</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1</th><td>Qty</td><td class="price">Price</td><td class="total">Total</td><td data-base data-cut>Base</td></tr>
+              <tr><th scope="row">2</th><td>4</td><td class="price"><strong>=D2+1</strong><small id="stored">Saved 7</small></td><td class="total"><strong>=A2*B2</strong><small>Saved 28</small></td><td data-base data-cut><strong>6</strong><small id="bound">Outside</small></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="interactive" hidden>
+          <b>Saved price in B2</b>
+          <div class="actions" role="group" aria-label="Price saved in the source file" hidden>
+            <button type="button" aria-pressed="true" data-price="7">7</button>
+            <button type="button" aria-pressed="false" data-price="5">5 · stale</button>
+            <button type="button" aria-pressed="false" data-price="empty">Empty</button>
+          </div>
+        </div>
+        <div class="result" role="status" aria-atomic="true"><strong id="outcome">A1:C2 · 2 cells removed, 1 formula frozen</strong><span id="effect">B2 becomes the number 7. C2 keeps =A2*B2. If the recipient changes A2 to 5 and recalculates, the total becomes 35.</span></div>
+      </div>
+      <figcaption><b>1 / Move the right edge.</b> This view pairs each formula with its saved result. A dashed line marks an excluded column. <span class="hint" hidden>Try an empty price, then include column D.</span></figcaption>
+    </figure>
+    <p>Keeping columns A through C works when the price has a saved result. In that case xlclean <strong>freezes</strong> the price by replacing its formula with its last saved result. The total can still read that price. The distinction matters because xlclean never calculates formulas.</p>
+    <section id="system">
+      <div class="index">01 / The working copy</div>
+      <h2>Who can change the workbook?</h2>
+      <code class="command">xlclean extract --range 'Order!A1:C2' --output out Order.xlsx</code>
+      <p>The example workbook has two sheets, <strong>Order</strong> and a rule sheet named <strong>_xlclean</strong>. This command requests just the rectangle on Order. The two removed cells in the report count D1 and D2. The removed sheet appears separately in <code>removedSheets</code>. Both the CLI and the Windows desktop app call the same C# library inside their own process.</p>
+      <figure>
+        <div class="figbody flow">
+          <div class="node"><div><strong>CLI or WinForms</strong><small>Choose a job</small></div><p>The CLI turns arguments into a request. The form builds one from user selections and receives progress events.</p></div>
+          <div class="edge">Paths, selection and cancellation token</div>
+          <div class="node owner"><div><strong>WorkbookBatchPipeline</strong><small>Owns files and output names</small></div><p>For each input, reserve a destination and copy the source into a temporary file in that directory.</p></div>
+          <div class="edge">A StagedWorkbook for this file</div>
+          <div class="node"><div><strong>XlClean.Core</strong><small>One operation or a profile</small></div><p>Extract a selection, replace formulas with saved values or compact styles. Reopen the file after each operation and run its checks.</p></div>
+          <div class="edge">Changes and warnings, or a file failure</div>
+          <div class="node term"><div><strong>Pipeline → caller</strong><small>One outcome per finished input</small></div><p>Move a verified copy into place or discard the failed attempt. The CLI emits JSON. The app shows a summary.</p></div>
+        </div>
+        <figcaption><b>2 / The original stays put.</b> The working copy is the only workbook the operations edit. The caller gets the actual output path after a successful move.</figcaption>
+      </figure>
+      <p>On .NET 10, <code>System.IO.Packaging</code> exposes the parts of an Excel file and the links between them. For <code>.xlsx</code> and <code>.xlsm</code>, the extractor reads worksheet XML and the Open XML SDK reopens the package. For <code>.xlsb</code>, a separate reader handles BIFF12 binary records. A numeric formula record already contains its saved number, so the binary writer can copy that field into a value record.</p>
+      <p>Conversion works locally. The separate <code>XlClean.Update</code> library contacts GitHub Releases for CLI upgrades and desktop update checks. PowerShell scripts handle verification and packaging during development.</p>
+      <details>
+        <summary>Source notes · Entry points, packages and updates</summary>
+        <ul>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/Program.cs#L8-L46">Console entry</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L43-L56">engine bindings</a> meet the same library as <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.App/Program.cs#L7-L22">MainForm</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.App/DesktopBatch.cs#L74-L130">desktop jobs</a>.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/XlClean.Core.csproj#L1-L15">Core dependencies</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.App/XlClean.App.csproj#L1-L18">Windows target</a> separate the platforms. Follow <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/SheetExtractionEngine.cs#L435-L476">the two format branches</a>, <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/OpenXmlWorkbook.cs#L21-L33">the XML reopen check</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/XlsbFormulaCells.cs#L56-L76">binary value records</a>.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L665-L671">CLI upgrades</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.App/MainForm.Updates.cs#L27-L47">desktop checks</a> use <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Update/ReleaseSource.cs#L10-L32">release URLs</a>. The <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/.github/workflows/ci.yml#L70-L88">build workflow</a> packages releases separately.</li>
+        </ul>
+      </details>
+    </section>
+    <section id="range">
+      <div class="index">02 / Reference checks</div>
+      <h2>Why does B2 freeze while C2 stays live?</h2>
+      <p><code>SheetSelection</code> looks up names without regard to case. It keeps Order at workbook position 0 and removes the rule sheet at position 1. Its <code>KeptRanges[0]</code> is a <code>CellArea(1, 1, 2, 3)</code>. Those four numbers are the first row, first column, last row and last column, inclusive.</p>
+      <figure>
+        <div class="figbody">
+          <div class="bar"><b>Follow the inputs of each formula</b><span>Order!A1:C2</span></div>
+          <div class="ref">
+            <div class="removed"><b>D2 · Base</b><small>Row 2, column 4</small><span>6 → removed</span></div>
+            <span class="link" aria-hidden="true">→</span>
+            <div><b>B2 · Price</b><small>Reads D2, outside</small><span>=D2+1 → 7</span></div>
+            <span class="link" aria-hidden="true">→</span>
+            <div class="safe"><b>C2 · Total</b><small>Reads A2 and B2, inside</small><span>=A2*B2 stays</span></div>
+          </div>
+          <div class="labnote"><b>B2 in the worksheet XML</b><br>Before &nbsp; <code>&lt;f&gt;D2+1&lt;/f&gt;&lt;v&gt;7&lt;/v&gt;</code><br>After &nbsp; <code>&lt;v&gt;7&lt;/v&gt;</code></div>
+        </div>
+        <figcaption><b>3 / A surviving address can change roles.</b> C2 still finds a number at B2. Only the formula element disappears from B2. The addresses stay fixed.</figcaption>
+      </figure>
+      <p><code>OpenXmlFormulaScanner</code> reads formula text into <code>FormulaReferences</code>. A single cell is a rectangle with two identical corners. <code>ExtractTaintModel</code> tests each rectangle against the kept area. D2 fails because column 4 exceeds column 3. The <code>Tainted</code> flag makes <code>FormulaTaint.Freezes</code> true.</p>
+      <p>Those four bounds can test a whole column without enumerating a million rows. This also makes the rule conservative. A reference to A:A extends far below row 2, even on an otherwise empty sheet. A formula using <code>INDIRECT("D2")</code> freezes even if you keep D, because the scanner cannot establish the target from a text argument.</p>
+      <h3>What does a saved number prove?</h3>
+      <p>A numeric zero counts. An absent or empty numeric <code>&lt;v&gt;</code> cannot replace a formula. An empty element is valid for a text result marked <code>t="str"</code>. If B2 instead holds an old 5, xlclean copies 5. C2 still carries its saved 28. The extractor sets <code>fullCalcOnLoad="1"</code> to ask Excel to recalculate. After recalculation, 4 × 5 gives 20. A manual calculation setting draws a warning. Recalculate and save the original before relying on those numbers.</p>
+      <details class="challenge">
+        <summary>What if the heading merges C1 and D1?</summary>
+        <p>The merge crosses the cut. A merged region has no saved number that can stand in for its layout. Extraction fails with <code>unsupported-workbook-content</code>. Keeping A1:D2 places the whole merge inside and succeeds in this example.</p>
+      </details>
+      <details>
+        <summary>Source notes · Rectangles, decisions and saved results</summary>
+        <ul>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/SheetSelection.cs#L51-L96">The sheet dictionary</a> maps names to positions. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/CellArea.cs#L26-L40">CellArea</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/FormulaReferences.cs#L20-L43">reference corners</a> use one-based grid coordinates.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlFormulaScanner.cs#L5-L33">The tokenizer</a> supplies <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlSheetExtractor.cs#L516-L522">the formula judge</a>. Read <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/ExtractTaintModel.cs#L444-L482">the classification flags</a>, <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/ExtractTaintModel.cs#L487-L547">the bounds check</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/ExtractTaintModel.cs#L26-L33">the freeze decision</a> together.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlSheetExtractor.cs#L619-L658">The writer</a> checks <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/CachedFormulaValue.cs#L17-L40">cache presence</a> before removing a formula. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlSheetExtractor.cs#L160-L170">Calculation mode</a> controls the warning. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlSheetExtractor.cs#L953-L983">The recalculation request</a> sets flags for Excel.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/SheetExtractionRangeTests.cs#L53-L91">Range extraction tests</a> count removed cells on retained sheets. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlKeptRange.cs#L14-L26">Layout rules</a> explain <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/SheetExtractionRangeTests.cs#L170-L177">the crossing merge test</a>. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/FormulaRemovalEngineTests.cs#L100-L146">Empty result tests</a> distinguish text from numbers.</li>
+        </ul>
+      </details>
+    </section>
+    <section id="profile">
+      <div class="index">03 / A second path</div>
+      <h2>What if the total must stay fixed?</h2>
+      <p>The original workbook also carries a reusable <strong>handout</strong> profile. Its <code>_xlclean</code> sheet describes the same cut, asks to fix every remaining formula from row 2 down, and requests style cleanup.</p>
+      <code class="command">xlclean run --profile handout --output out Order.xlsx</code>
+      <figure>
+        <div class="figbody">
+          <div class="bar"><b>_xlclean · columns A to D</b><span>Rules in the source</span></div>
+          <div class="rules">
+            <table aria-label="Input cells on the rule sheet">
+              <tbody>
+                <tr><td>xlclean</td><td>1</td><td></td><td></td></tr>
+                <tr><th scope="col">profile</th><th scope="col">step</th><th scope="col">option</th><th scope="col">value</th></tr>
+                <tr><td>handout</td><td>styles</td><td></td><td></td></tr>
+                <tr><td>handout</td><td>extract</td><td>range</td><td>Order!A1:C2</td></tr>
+                <tr><td>handout</td><td>values</td><td>start-row</td><td>2</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="bar"><b>ProfileEngine.Clean</b><span>Actual execution order</span></div>
+          <div class="steps">
+            <div><span>01</span><b>extract</b><p>Remove _xlclean and D1:D2. Freeze B2 at 7. Keep C2 live.</p></div>
+            <div><span>02</span><b>values</b><p>Only C2 still has a formula. Replace it with 28.</p></div>
+            <div><span>03</span><b>styles</b><p>Merge two identical formats and drop the unused format for D2.</p></div>
+            <div><span>04</span><b>metadata</b><p>Remove the document creator. Report the category <code>creator</code> in <code>removedMetadata</code>.</p></div>
+          </div>
+        </div>
+        <figcaption><b>4 / Read all rules before starting.</b> The styles row comes first in the sheet. Running extraction first makes D2’s format unused by the time the planner looks for references.</figcaption>
+      </figure>
+      <p>The parser groups rows by profile name and rejects unknown steps even in another profile. Every profile extracts first. The values and styles passes are optional. Metadata cleanup runs by default unless you pass <code>--keep-metadata</code>. Check the resulting cells and comments before sharing, since metadata cleanup can leave personal details there.</p>
+      <h3>Why four formats become two</h3>
+      <p>A cell’s <code>s</code> attribute is an index into <code>cellXfs</code>, the list of cell formats. <code>StylePlanner</code> walks it in order. A dictionary maps each combination of formatting and parent style to the first output index that represents it.</p>
+      <figure>
+        <div class="figbody formats">
+          <table aria-label="Cell format map for Order after extraction">
+            <thead><tr><th scope="col">Old index</th><th scope="col">Who still uses this format?</th><th scope="col">New index</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">0</th><td>Default format, always kept</td><td>0</td></tr>
+              <tr><th scope="row">1</th><td>B2 · price with two decimals</td><td>1</td></tr>
+              <tr><th scope="row">2</th><td>C2 · identical to index 1</td><td>1</td></tr>
+              <tr><th scope="row">3</th><td>Only D2 used it</td><td>null</td></tr>
+            </tbody>
+          </table>
+          <div class="labnote"><b>StylePlan.CellFormatMap</b> &nbsp; [0, 1, 1, null]</div>
+        </div>
+        <figcaption><b>5 / Count merges separately.</b> C2 changes from <code>s="2"</code> to <code>s="1"</code> and still displays 28.00. One used format merged and one unused format disappeared.</figcaption>
+      </figure>
+      <p>Different named styles can keep two otherwise identical formats apart. To catch a bad merge, the verifier resolves formatting for each cell, row and column again, independently of the planner’s dictionary keys.</p>
+      <details>
+        <summary>Source notes · Profile order and format identity</summary>
+        <ul>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Profiles/RuleSheetParser.cs#L18-L58">Rule rows</a> become profiles. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Profiles/ProfileEngine.cs#L241-L280">Clean</a> selects one and orders the passes. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Profiles/ProfileEngine.cs#L305-L320">Extraction options</a> choose sheets. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/MetadataCleaner.cs#L20-L52">Metadata cleanup</a> identifies <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/MetadataCleaner.cs#L116-L126">the field names to report</a>.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/FormulaRemovalEngine.cs#L251-L278">The values pass</a> checks the row before removing a formula. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L850-L883">The JSON writer</a> preserves separate per-step counts.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Styles/StylePlanner.cs#L8-L26">The map contract</a>, <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Styles/StylePlanner.cs#L63-L91">the dictionary</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Styles/StylePlanner.cs#L145-L177">parent identity</a> determine which formats merge. Compare <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/StylePlannerTests.cs#L37-L50">equal resolved fonts</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/StylePlannerTests.cs#L92-L103">different named styles</a>.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Styles/OpenXmlStyleVerifier.cs#L19-L38">Independent checks</a> protect the displayed result. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/ProfileEngineTests.cs#L43-L72">A complete profile test</a> exercises both file formats.</li>
+        </ul>
+      </details>
+    </section>
+    <section id="publish">
+      <div class="index">04 / The last check</div>
+      <h2>What survives a failure halfway through?</h2>
+      <p>Make a second file, <strong>NoTotal.xlsx</strong>. It has the same rules and B2 still stores 7. Remove only the saved 28 from C2 and leave its formula intact. <code>xlclean profiles</code> reports both workbooks as valid because it checks the rules and sheet selections.</p>
+      <details class="challenge">
+        <summary>Which succeeds on NoTotal.xlsx, extract or run?</summary>
+        <p>Direct extraction succeeds. It only needs B2’s saved price. The profile reaches the same intermediate state, then <code>values</code> tries to remove the formula from C2. That step needs the missing 28. The pipeline stops before styles and discards the entire staged copy.</p>
+      </details>
+      <code class="command">xlclean run --profile handout --output out NoTotal.xlsx Order.xlsx</code>
+      <figure>
+        <div class="figbody">
+          <div class="bar"><b>One batch, two outcomes</b><span>Folder starts empty</span></div>
+          <div class="files">
+            <div><strong>NoTotal.xlsx</strong><b>Failed at values</b><span>missing-cached-value</span><span>output = null<br>changes = null</span></div>
+            <div><strong>Order.xlsx</strong><b>Converted</b><span>Order_handout.xlsx</span><span>1 frozen by extract<br>1 removed by values</span></div>
+          </div>
+          <div class="labnote"><b>Exit 1 · ok = false.</b> The batch reports one success and one failure. The successful file stays in the output folder.</div>
+        </div>
+        <figcaption><b>6 / The file is the unit of publication.</b> The next file still runs after a failure. Read each file’s <code>output</code> field to find the result.</figcaption>
+      </figure>
+      <p>Each call to <code>StagedWorkbook.Apply</code> transforms the same working file. On the first pass its comparison source is the original. Before each later pass, the pipeline copies the previous result into a temporary snapshot. This costs an extra file copy per later step, but lets a style check accept the earlier removal of two formulas while still catching any further change to the cells.</p>
+      <p>All passes must reopen the package. Extraction also compares the retained cells with the source and rechecks references. A test even puts a formula pointing outside the rectangle back into the output and checks that the verifier rejects it. The styles pass has its own comparison. Values and metadata rely on their transformation checks and the shared reopen step.</p>
+      <p>After the final pass, a move in the output directory refuses to overwrite an existing path. Repeat the successful run and the allocator finds <strong>Order_handout (2).xlsx</strong>. A new process can read the finished copies and reuse the original rules. The staged snapshots and in-memory format map are temporary.</p>
+      <details>
+        <summary>Source notes · Checks, failures and publication</summary>
+        <ul>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Profiles/ProfileEngine.cs#L283-L303">Listing</a> checks selections. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/WorkbookBatchPipeline.cs#L112-L147">Apply</a> takes snapshots and reopens each stage. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/WorkbookBatchPipelineTests.cs#L283-L301">A chain test</a> compares checksums between stages.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlExtractVerifier.cs#L323-L388">Row comparison</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlExtractVerifier.cs#L799-L825">saved values</a> complement <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Extract/OpenXmlExtractVerifier.cs#L1165-L1174">reference checks</a>. See <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/OpenXmlExtractRangeVerifierTests.cs#L155-L161">the altered output test</a> and the verification hooks for <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/FormulaRemovalEngine.cs#L516-L525">values</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/Profiles/ProfileEngine.cs#L343-L346">metadata</a>.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/WorkbookBatchPipeline.cs#L318-L354">Batch iteration</a> isolates each attempt. <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/ProfileEngineTests.cs#L190-L218">An invalid profile</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/tests/XlClean.Core.Tests/ProfileEngineTests.cs#L221-L237">a later step failure</a> exercise the two boundaries.</li>
+          <li><a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/WorkbookBatchPipeline.cs#L426-L467">Publication and cleanup</a> use <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/WorkbookBatchPipeline.cs#L540-L573">a move without overwrite</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Core/WorkbookBatchPipeline.cs#L591-L614">numbered candidates</a>. The CLI reports <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L952-L1002">per-file results</a>, <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L1089-L1099">failure names</a> and <a href="https://github.com/cpaikr/xlclean/blob/9973cde6197f63b2037197483d6e24083afe4db1/src/XlClean.Cli/CliApplication.cs#L58-L63">exit codes</a>.</li>
+        </ul>
+      </details>
+    </section>
+    <footer class="ending">
+      <p>To keep the total editable, use extraction alone. To preserve the total as a fixed number, first check that the workbook has a current saved result, then include the values pass.</p>
+      <a href="#top">Back to the order ↑</a>
+    </footer>
+  </main>
+</div>
+<script>
+(() => {
+  'use strict';
+  const all = selector => Array.from(document.querySelectorAll(selector));
+  const id = key => document.getElementById(key);
+  let range = 'C', price = '7';
+  function showOrder() {
+    const cut = range === 'C', empty = price === 'empty';
+    all('[data-base]').forEach(el => el.toggleAttribute('data-cut', cut));
+    all('[data-range]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.range === range)));
+    all('[data-price]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.price === price)));
+    id('bound').textContent = cut ? 'Outside' : 'Kept';
+    id('stored').textContent = empty ? 'Empty' : 'Saved ' + price;
+    id('outcome').classList.toggle('blocked', cut && empty);
+    if (!cut) {
+      id('outcome').textContent = 'A1:D2 · 0 cells removed, 0 formulas frozen';
+      id('effect').textContent = 'Both formulas stay live. ' +
+        (empty ? 'B2 can keep its formula with an empty saved result because column D stays.' :
+          price === '5' ? 'The old 5 stays in B2’s cache, but recalculating D2+1 restores 7 and the total is 28.' :
+          'If the recipient changes D2 to 8 and recalculates, B2 becomes 9 and C2 becomes 36.');
+    } else if (empty) {
+      id('outcome').textContent = 'A1:C2 · No output';
+      id('effect').textContent = 'B2 needs a saved number to replace its formula. An empty numeric value causes missing-cached-value. The original stays unchanged.';
+    } else {
+      id('outcome').textContent = 'A1:C2 · 2 cells removed, 1 formula frozen';
+      id('effect').textContent = price === '5' ?
+        'B2 becomes the old 5, even though D2+1 would give 7. C2 keeps its saved 28 until the recipient recalculates. Then 4 × 5 gives 20.' :
+        'B2 becomes the number 7. C2 keeps =A2*B2. If the recipient changes A2 to 5 and recalculates, the total becomes 35.';
+    }
+  }
+  all('[data-range]').forEach(el => el.addEventListener('click', () => { range = el.dataset.range; showOrder(); }));
+  all('[data-price]').forEach(el => el.addEventListener('click', () => { price = el.dataset.price; showOrder(); }));
+  all('.actions,.interactive,.hint').forEach(el=>el.hidden=false);
+  const nav = all('.rail a');
+  const targets = nav.map(link => id(link.hash.slice(1)));
+  let current;
+  function chapter() {
+    const bottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 3;
+    let active = 0;
+    targets.forEach((target, i) => {
+      if (target.getBoundingClientRect().top < innerHeight * 0.28) active = i;
+    });
+    if (bottom) active = targets.length - 1;
+    if (current === active) return;
+    current = active;
+    nav.forEach((link, i) => {
+      if (i === active) link.setAttribute('aria-current','location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  addEventListener('scroll', chapter, {passive:true});
+  addEventListener('resize', chapter);
+  chapter();
+})();
+</script>
+</body>
+</html>
